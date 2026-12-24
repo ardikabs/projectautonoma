@@ -10,6 +10,11 @@ mod abi;
 mod layout;
 mod maps;
 
+// Field readers for the probe programs, which come with the sensors and the
+// gate probes.
+#[allow(dead_code)]
+mod kread;
+
 // Phase-0 gate programs, one per attach type; the non-gate object has maps only.
 #[cfg(feature = "gate")]
 mod placeholders;
