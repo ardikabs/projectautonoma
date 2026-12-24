@@ -105,17 +105,75 @@ func TestCheckWhitelistAcceptsEmbedded(t *testing.T) {
 	}
 }
 
+// forbiddenHelperCases pins every helper CheckWhitelist must reject: the
+// NFR-1 helpers that can change kernel or application behaviour, and the NFR-5
+// helpers whose cgroup answer is the interrupted thread's in softirq. The IDs
+// are the UAPI numbers (include/uapi/linux/bpf.h), so a wrong constant in
+// check.go cannot hide behind the same wrong constant here.
+var forbiddenHelperCases = []struct {
+	fn   asm.BuiltinFunc
+	id   int32
+	name string
+}{
+	{asm.FnOverrideReturn, 58, "bpf_override_return"},
+	{asm.FnSendSignal, 109, "bpf_send_signal"},
+	{asm.FnProbeWriteUser, 36, "bpf_probe_write_user"},
+	{asm.FnSetsockopt, 49, "bpf_setsockopt"},
+	{asm.FnSockOpsCbFlagsSet, 59, "bpf_sock_ops_cb_flags_set"},
+	{asm.FnGetCurrentCgroupId, 80, "bpf_get_current_cgroup_id"},
+	{asm.FnGetCurrentAncestorCgroupId, 123, "bpf_get_current_ancestor_cgroup_id"},
+	{asm.FnSkbCgroupId, 79, "bpf_skb_cgroup_id"},
+	{asm.FnSkbAncestorCgroupId, 83, "bpf_skb_ancestor_cgroup_id"},
+}
+
+func TestForbiddenHelperCasesCoverEveryForbiddenHelper(t *testing.T) {
+	if len(forbiddenHelperCases) != len(forbiddenHelpers) {
+		t.Errorf("forbiddenHelperCases has %d entries, forbiddenHelpers has %d: keep them in step",
+			len(forbiddenHelperCases), len(forbiddenHelpers))
+	}
+	for _, c := range forbiddenHelperCases {
+		if int32(c.fn) != c.id {
+			t.Errorf("%s: asm constant is %d, UAPI id is %d", c.name, int32(c.fn), c.id)
+		}
+		if got := forbiddenHelpers[c.fn]; got != c.name {
+			t.Errorf("forbiddenHelpers[%d] = %q, want %q", c.id, got, c.name)
+		}
+	}
+}
+
 func TestCheckWhitelistRejectsForbiddenHelper(t *testing.T) {
+	for _, c := range forbiddenHelperCases {
+		t.Run(c.name, func(t *testing.T) {
+			spec := gateSpec(t).Copy()
+			name := firstProgram(spec)
+			prog := spec.Programs[name]
+			prog.Instructions = append(slices.Clone(prog.Instructions), c.fn.Call())
+
+			err := CheckWhitelist(spec)
+			if err == nil {
+				t.Fatalf("CheckWhitelist accepted a %s call", c.name)
+			}
+			for _, want := range []string{name, c.name} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckWhitelistRejectsKfuncCall(t *testing.T) {
 	spec := gateSpec(t).Copy()
 	name := firstProgram(spec)
 	prog := spec.Programs[name]
-	prog.Instructions = append(slices.Clone(prog.Instructions), asm.FnSetsockopt.Call())
+	kfunc := asm.Instruction{OpCode: asm.Call.Op(asm.ImmSource), Src: asm.PseudoKfuncCall}.WithReference("bpf_task_acquire")
+	prog.Instructions = append(slices.Clone(prog.Instructions), kfunc)
 
 	err := CheckWhitelist(spec)
 	if err == nil {
-		t.Fatal("CheckWhitelist accepted a bpf_setsockopt call")
+		t.Fatal("CheckWhitelist accepted a kfunc call")
 	}
-	for _, want := range []string{name, "setsockopt"} {
+	for _, want := range []string{name, "kfunc", "bpf_task_acquire"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}

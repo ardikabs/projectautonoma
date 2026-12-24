@@ -74,14 +74,21 @@ func CheckMapSizes(spec *ebpf.CollectionSpec) error {
 	return errors.Join(errs...)
 }
 
-// forbiddenHelpers are the helpers that could alter kernel or application
-// behaviour; receptord is passive (docs/SRS.md §2.2, NFR-1).
+// forbiddenHelpers are the helpers receptord must not call: the ones that
+// could alter kernel or application behaviour, because receptord is passive
+// (docs/SRS.md §2.2, NFR-1), and the cgroup-id helpers, which answer for the
+// interrupted thread in softirq. NFR-5 requires ownership to come from the
+// socket (sk->sk_cgrp_data.cgroup->kn->id) in every hook.
 var forbiddenHelpers = map[asm.BuiltinFunc]string{
-	asm.FnOverrideReturn:    "bpf_override_return",
-	asm.FnSendSignal:        "bpf_send_signal",
-	asm.FnProbeWriteUser:    "bpf_probe_write_user",
-	asm.FnSetsockopt:        "bpf_setsockopt",
-	asm.FnSockOpsCbFlagsSet: "bpf_sock_ops_cb_flags_set",
+	asm.FnOverrideReturn:             "bpf_override_return",
+	asm.FnSendSignal:                 "bpf_send_signal",
+	asm.FnProbeWriteUser:             "bpf_probe_write_user",
+	asm.FnSetsockopt:                 "bpf_setsockopt",
+	asm.FnSockOpsCbFlagsSet:          "bpf_sock_ops_cb_flags_set",
+	asm.FnGetCurrentCgroupId:         "bpf_get_current_cgroup_id",
+	asm.FnGetCurrentAncestorCgroupId: "bpf_get_current_ancestor_cgroup_id",
+	asm.FnSkbCgroupId:                "bpf_skb_cgroup_id",
+	asm.FnSkbAncestorCgroupId:        "bpf_skb_ancestor_cgroup_id",
 }
 
 // tracingAttachTypes are the Tracing attach types receptord may use: fentry,
@@ -95,9 +102,10 @@ var tracingAttachTypes = map[ebpf.AttachType]bool{
 }
 
 // CheckWhitelist rejects any program that is not a tracepoint program or a
-// tracing program attached as fentry, fexit or tp_btf, and any program that
-// calls a forbidden helper. Errors name the program and the offending type,
-// attach type or helper.
+// tracing program attached as fentry, fexit or tp_btf, any program that calls
+// a forbidden helper, and any program that calls a kfunc (kfuncs carry no
+// stability guarantee and the helper list does not cover them). Errors name
+// the program and the offending type, attach type, helper or kfunc.
 func CheckWhitelist(spec *ebpf.CollectionSpec) error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(spec.Programs)) {
@@ -112,12 +120,14 @@ func CheckWhitelist(spec *ebpf.CollectionSpec) error {
 			errs = append(errs, fmt.Errorf("program %s: type %s not allowed (only Tracing and TracePoint)", name, prog.Type))
 		}
 		for _, ins := range prog.Instructions {
-			if !ins.IsBuiltinCall() {
-				continue
-			}
-			fn := asm.BuiltinFunc(ins.Constant)
-			if helper, bad := forbiddenHelpers[fn]; bad {
-				errs = append(errs, fmt.Errorf("program %s: calls forbidden helper %s (%d)", name, helper, fn))
+			switch {
+			case ins.IsKfuncCall():
+				errs = append(errs, fmt.Errorf("program %s: calls kfunc %q (kfuncs are not allowed)", name, ins.Reference()))
+			case ins.IsBuiltinCall():
+				fn := asm.BuiltinFunc(ins.Constant)
+				if helper, bad := forbiddenHelpers[fn]; bad {
+					errs = append(errs, fmt.Errorf("program %s: calls forbidden helper %s (%d)", name, helper, fn))
+				}
 			}
 		}
 	}
