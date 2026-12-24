@@ -1,0 +1,18 @@
+# Informational matrix VM: Debian 12, kernel 6.1, x86_64 (emulated on an
+# arm64 host). arm64 6.1 cannot attach fentry/fexit to kernel functions, so
+# this row is where the 6.1 field reads of the tcp_sendmsg and udp_sendmsg
+# probes are checked. scripts/matrix.sh runs it when MATRIX_INFO_VMS names it.
+#
+#   limactl create --name=debian-12-x86_64 deploy/matrix/debian-12-x86_64.yaml
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-12
+arch: x86_64
+vmType: qemu
+cpus: 4
+memory: 4GiB
+disk: 10GiB
+# Plain mode: no host mounts, port forwards or containerd. Test binaries are
+# copied in with `limactl copy`, so nothing of the host is visible inside.
+plain: true
+mounts: []

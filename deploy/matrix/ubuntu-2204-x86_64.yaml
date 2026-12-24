@@ -1,0 +1,18 @@
+# Phase-0 kernel matrix VM (docs/SRS.md §5.4): Ubuntu 22.04, kernel 5.15,
+# x86_64. On an arm64 host QEMU emulates the CPU (TCG), so it boots slowly.
+#
+#   limactl create --name=ubuntu-2204-x86_64 deploy/matrix/ubuntu-2204-x86_64.yaml
+#
+# scripts/matrix.sh creates, starts and stops it.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-22.04
+arch: x86_64
+vmType: qemu
+cpus: 4
+memory: 4GiB
+disk: 10GiB
+# Plain mode: no host mounts, port forwards or containerd. Test binaries are
+# copied in with `limactl copy`, so nothing of the host is visible inside.
+plain: true
+mounts: []

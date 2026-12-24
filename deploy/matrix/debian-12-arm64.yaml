@@ -1,0 +1,17 @@
+# Phase-0 kernel matrix VM (docs/SRS.md §5.4): Debian 12, kernel 6.1, arm64.
+#
+#   limactl create --name=debian-12-arm64 deploy/matrix/debian-12-arm64.yaml
+#
+# scripts/matrix.sh creates, starts and stops it.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/debian-12
+arch: aarch64
+vmType: vz
+cpus: 2
+memory: 2GiB
+disk: 10GiB
+# Plain mode: no host mounts, port forwards or containerd. Test binaries are
+# copied in with `limactl copy`, so nothing of the host is visible inside.
+plain: true
+mounts: []

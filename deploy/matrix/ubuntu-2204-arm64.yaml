@@ -1,0 +1,18 @@
+# Informational matrix VM: Ubuntu 22.04, kernel 5.15, arm64. fentry/fexit
+# trampolines are believed to need Linux >= 6.0 on arm64, so this row shows
+# whether the 5.15 floor of NFR-6 holds on arm64. Its result does not fail
+# the matrix; scripts/matrix.sh runs it when MATRIX_INFO_VMS names it.
+#
+#   limactl create --name=ubuntu-2204-arm64 deploy/matrix/ubuntu-2204-arm64.yaml
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-22.04
+arch: aarch64
+vmType: vz
+cpus: 2
+memory: 2GiB
+disk: 10GiB
+# Plain mode: no host mounts, port forwards or containerd. Test binaries are
+# copied in with `limactl copy`, so nothing of the host is visible inside.
+plain: true
+mounts: []

@@ -33,7 +33,7 @@ BPFOBJ_DIR      := internal/bpfobj
 
 PROTO_FILES := $(shell find proto -name '*.proto' 2>/dev/null)
 
-.PHONY: dev-image ensure-image ebpf proto test test-priv shell
+.PHONY: dev-image ensure-image ebpf proto test test-priv matrix shell
 
 ## dev-image: (re)build the dev container image.
 dev-image:
@@ -78,6 +78,12 @@ test: ensure-image
 ## which is kernel-wide, so test binaries must not run concurrently.
 test-priv: ensure-image
 	$(PRIV_RUN) go test -count=1 -p 1 -tags privileged ./...
+
+## matrix: run the privileged tests on every Phase-0 kernel (Colima 6.8,
+## Lima 5.15 x86_64 and 6.1 arm64) and print one row per kernel, arch and
+## test. Needs limactl on the host; see scripts/matrix.sh for options.
+matrix: ensure-image
+	DOCKER=$(DOCKER) IMAGE=$(IMAGE) scripts/matrix.sh
 
 ## shell: interactive shell in the dev container.
 shell: ensure-image
