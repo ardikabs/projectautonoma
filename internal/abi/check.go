@@ -43,7 +43,9 @@ var mapInventory = []mapShape{
 // with the expected type and key/value sizes (for PRECURSOR_EVENTS, the
 // expected byte size). It runs before anything reaches the kernel, so an ABI
 // drift between the BPF object and this package stops the load with an error
-// naming the map. Maps outside the inventory are ignored.
+// naming the map. Maps outside the inventory are ignored: the .rodata
+// sections and the gate object's GATE_-prefixed maps (GATE_OBS, GATE_TARGET),
+// which are test instrumentation, not part of §5.1.
 func CheckMapSizes(spec *ebpf.CollectionSpec) error {
 	var errs []error
 	for _, want := range mapInventory {

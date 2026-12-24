@@ -89,9 +89,11 @@ func TestInstantiateAndCloseLeavesNoPrograms(t *testing.T) {
 	requireNoGatePrograms(t)
 	spec := parse(t, bpfobj.Gate())
 
-	// Task 5's resolver supplies the real layout. The placeholders read no
-	// kernel fields, so any layout loads; a non-zero one shows that the
-	// injected bytes reach the loaded .rodata.
+	// A partial layout: every field the gate programs read but sk_family is
+	// absent, so their reads fail with ENOENT and the verifier prunes them;
+	// the programs still load and attach. A non-zero layout shows that the
+	// injected bytes reach the loaded .rodata. internal/gate loads the real
+	// resolved layout.
 	var cfg abi.ReceptorConfig
 	cfg.Layout.SkFamily = abi.FieldLoc{Offset: 16, Size: 2, Present: 1}
 	objs, err := Instantiate(spec, cfg)
@@ -107,7 +109,7 @@ func TestInstantiateAndCloseLeavesNoPrograms(t *testing.T) {
 	if got, want := len(objs.Links), len(spec.Programs); got != want {
 		t.Errorf("%d links, want one per program (%d)", got, want)
 	}
-	for _, name := range []string{"gate_fentry", "gate_fexit", "gate_tp_btf"} {
+	for _, name := range []string{"gate_set_state", "gate_tcp_sendmsg", "gate_udp_sendmsg"} {
 		if objs.Collection.Programs[name] == nil {
 			t.Errorf("program %s not loaded", name)
 		}
@@ -146,7 +148,7 @@ func TestInstantiateRollsBackOnBadAttachTarget(t *testing.T) {
 	requireRoot(t)
 	requireNoGatePrograms(t)
 	spec := parse(t, bpfobj.Gate())
-	bad := "gate_fentry"
+	bad := "gate_tcp_sendmsg"
 	spec.Programs[bad].AttachTo = "receptord_no_such_fn"
 
 	objs, err := Instantiate(spec, abi.ReceptorConfig{})

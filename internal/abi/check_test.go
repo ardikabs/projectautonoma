@@ -74,6 +74,29 @@ func TestCheckMapSizesRejectsMissingMap(t *testing.T) {
 	}
 }
 
+// The gate object's own maps (GATE_OBS, GATE_TARGET) are not part of §5.1;
+// whatever their shape, they must not fail the check.
+func TestCheckMapSizesIgnoresGateMaps(t *testing.T) {
+	spec := gateSpec(t).Copy()
+	var gate []string
+	for name := range spec.Maps {
+		if strings.HasPrefix(name, "GATE_") {
+			gate = append(gate, name)
+		}
+	}
+	if len(gate) == 0 {
+		t.Fatalf("gate object has no GATE_ maps; have %v", slices.Sorted(maps.Keys(spec.Maps)))
+	}
+	spec.Maps["GATE_EXTRA"] = &ebpf.MapSpec{Name: "GATE_EXTRA", Type: ebpf.Hash, KeySize: 3, ValueSize: 5, MaxEntries: 1}
+	for _, name := range gate {
+		spec.Maps[name].KeySize, spec.Maps[name].ValueSize = 7, 9
+	}
+
+	if err := CheckMapSizes(spec); err != nil {
+		t.Errorf("CheckMapSizes rejected GATE_ maps: %v", err)
+	}
+}
+
 func TestCheckWhitelistAcceptsEmbedded(t *testing.T) {
 	for name, spec := range embeddedSpecs(t) {
 		if err := CheckWhitelist(spec); err != nil {

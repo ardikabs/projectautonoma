@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [features]
-# Probe programs for the Phase-0 toolchain gate (src/placeholders.rs).
+# Probe programs for the Phase-0 toolchain gate (src/gate.rs).
 gate = []
 
 [[bin]]

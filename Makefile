@@ -74,8 +74,10 @@ test: ensure-image
 	$(DEV_RUN) go test -count=1 ./...
 
 ## test-priv: `go test -tags privileged ./...` as root with BPF access.
+## -p 1: the privileged tests check that no gate_ program is left loaded,
+## which is kernel-wide, so test binaries must not run concurrently.
 test-priv: ensure-image
-	$(PRIV_RUN) go test -count=1 -tags privileged ./...
+	$(PRIV_RUN) go test -count=1 -p 1 -tags privileged ./...
 
 ## shell: interactive shell in the dev container.
 shell: ensure-image

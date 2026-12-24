@@ -10,14 +10,14 @@ mod abi;
 mod layout;
 mod maps;
 
-// Field readers for the probe programs, which come with the sensors and the
-// gate probes.
+// Field readers for the probe programs. Only the gate probes use them until
+// the sensors land, and not every reader is used yet.
 #[allow(dead_code)]
 mod kread;
 
-// Phase-0 gate programs, one per attach type; the non-gate object has maps only.
+// Phase-0 gate probes, one per attach type; the non-gate object has maps only.
 #[cfg(feature = "gate")]
-mod placeholders;
+mod gate;
 
 // Every loaded BPF object carries a license string; the kernel gates GPL-only
 // helpers on it. Besides being required by later tasks, this exported static
