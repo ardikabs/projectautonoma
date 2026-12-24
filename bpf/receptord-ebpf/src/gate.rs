@@ -153,8 +153,8 @@ pub fn gate_set_state(ctx: BtfTracePointContext) -> u32 {
     if let Ok(daddr6) = read_bytes16(sk, &l.sk_v6_daddr) {
         obs.daddr6 = daddr6;
     }
-    // read_bits takes both forms sk_userlocks has: a 4-bit bitfield (6.8)
-    // and a plain u8.
+    // read_bits takes both forms sk_userlocks can have: a bitfield (on all
+    // five measured kernels, 5.15 through 6.8) and a plain u8.
     obs.userlocks = read_bits(sk, &l.sk_userlocks).unwrap_or(0);
 
     let key = FlowKey {

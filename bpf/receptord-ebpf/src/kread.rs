@@ -12,10 +12,11 @@
 //! * [`ENOENT`] when `loc.present == 0`, the field does not exist on this
 //!   kernel;
 //! * [`EINVAL`] when the location does not describe the width the reader
-//!   returns. A field's width can differ between kernels, for example
-//!   `sk_protocol` is an 8-bit bitfield on 5.15 and a `u16` on newer kernels.
-//!   Reading it with the wrong reader would return neighbouring bytes, so it
-//!   is an error and the caller picks the reader that matches `loc`;
+//!   returns. A field's form is a property of the kernel, not of this code:
+//!   on every kernel the gate measured (5.15, 6.1, 6.8) `sk_protocol` is a
+//!   plain `u16` and `sk_userlocks` a 4-bit bitfield. Reading a field with the
+//!   wrong reader would return neighbouring bytes, so it is an error and the
+//!   caller picks the reader that matches `loc`;
 //! * the helper's own error, for a pointer the kernel cannot read.
 //!
 //! Locations are `.rodata` constants, so after the load the verifier sees

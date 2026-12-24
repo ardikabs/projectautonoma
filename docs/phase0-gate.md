@@ -20,11 +20,11 @@ objects in `internal/bpfobj` committed with this report.
   supported`). This is a kernel limitation, not a toolchain one. `tp_btf`
   attaches everywhere. See note (1) on what this run did and did not observe
   for fentry.
-- **§5.4 step 2: PARTIAL.** The read mechanism passes. 14 of the 28
-  `KernelLayout` fields are read by a probe and checked against known values;
-  the other 13 are resolved-only (`daddr6` is read but not asserted). The
-  full lists are in the Verdict. The resolved-only fields are assigned to the
-  Plan 2 sensor tests on this same matrix.
+- **§5.4 step 2: PARTIAL.** The read mechanism passes. Of the 28
+  `KernelLayout` fields, 14 are verified (a probe reads them and the test
+  checks the value), 1 is read but not asserted (`sk_v6_daddr`), and 13 are
+  resolved-only. The full lists are in the Verdict. The resolved-only fields
+  are assigned to the Plan 2 sensor tests on this same matrix.
 - **SRS amendment needed:** an arm64 kernel floor of 6.4 for NFR-6 and AC-1
   (see below).
 
@@ -34,11 +34,24 @@ Kernels:
 
 | Target | Kernel | Arch | VM | Role |
 | --- | --- | --- | --- | --- |
-| colima | 6.8.0-39-generic | arm64 | Colima, via the dev container | required (6.6+ row) |
+| colima | 6.8.0-39-generic | arm64 | Colima, via the dev container | required (6.8 row; the only 6.6+ row) |
 | ubuntu-2204-x86_64 | 5.15.0-194-generic | x86_64 | Lima, QEMU TCG (emulated) | required (5.15 row) |
-| debian-12-arm64 | 6.1.0-53-cloud-arm64 | arm64 | Lima, vz | required (6.1 row) |
-| ubuntu-2204-arm64 | 5.15.0-194-generic | arm64 | Lima, vz | informational |
-| debian-12-x86_64 | 6.1.0-53-cloud-amd64 | x86_64 | Lima, QEMU TCG (emulated) | informational, added to cover 6.1 reads that arm64 6.1 cannot attach |
+| debian-12-x86_64 | 6.1.0-53-cloud-amd64 | x86_64 | Lima, QEMU TCG (emulated) | required (6.1 row; the only 6.1 row where all three probes attach) |
+| debian-12-arm64 | 6.1.0-53-cloud-arm64 | arm64 | Lima, vz | informational, expected-fail for the trampoline tests |
+| ubuntu-2204-arm64 | 5.15.0-194-generic | arm64 | Lima, vz | informational, expected-fail for the trampoline tests |
+
+The required rows fail `make matrix` when any test on them fails. The two
+arm64 Lima rows are informational: `scripts/matrix.sh` marks them `(info)` and
+they never fail the run. Both are expected to fail the trampoline tests
+(`gate.TestGateFieldReads`, `bpfload.TestInstantiateAndCloseLeavesNoPrograms`,
+`bpfload.TestInstantiateRollsBackOnAttachFailure`; note (1), (2)) because
+arm64 kernels below 6.4 lack the ftrace direct calls that fentry/fexit need.
+They stay informational until the SRS decides the arm64 kernel floor
+(amendment 1 below). To run all five kernels, required and informational:
+
+```
+MATRIX_INFO_VMS="debian-12-arm64 ubuntu-2204-arm64" make matrix
+```
 
 On every Lima VM `/sys/kernel/btf/vmlinux` exists and `/sys/fs/cgroup` is
 cgroup2 (`env:` rows of the matrix). Ubuntu 22.04 and Debian 12 both mount
@@ -47,16 +60,16 @@ the unified hierarchy by default.
 Privileged tests. Each binary also runs its package's unit tests, which pass
 everywhere and are counted in the totals below.
 
-| Test | colima 6.8 arm64 | ubuntu 5.15 x86_64 | debian 6.1 arm64 | ubuntu 5.15 arm64 (info) | debian 6.1 x86_64 (info) |
+| Test | colima 6.8 arm64 | ubuntu 5.15 x86_64 | debian 6.1 x86_64 | debian 6.1 arm64 (info) | ubuntu 5.15 arm64 (info) |
 | --- | --- | --- | --- | --- | --- |
-| gate.TestGateFieldReads | PASS | PASS | FAIL (1) | FAIL (1) | PASS |
-| gate.TestGateSetStateOnly | PASS | n/r (3) | PASS | PASS | n/r (3) |
-| bpfload.TestInstantiateAndCloseLeavesNoPrograms | PASS | PASS | FAIL (1) | FAIL (1) | PASS |
+| gate.TestGateFieldReads | PASS | PASS | PASS | FAIL (1) | FAIL (1) |
+| gate.TestGateSetStateOnly | PASS | n/r (3) | n/r (3) | PASS | PASS |
+| bpfload.TestInstantiateAndCloseLeavesNoPrograms | PASS | PASS | PASS | FAIL (1) | FAIL (1) |
 | bpfload.TestInstantiateLoadsMapsOnlyObject | PASS | PASS | PASS | PASS | PASS |
 | bpfload.TestInstantiateRollsBackOnBadAttachTarget | PASS | PASS | PASS | PASS | PASS |
-| bpfload.TestInstantiateRollsBackOnAttachFailure | PASS | PASS | FAIL (2) | FAIL (2) | PASS |
+| bpfload.TestInstantiateRollsBackOnAttachFailure | PASS | PASS | PASS | FAIL (2) | FAIL (2) |
 | kernlayout.TestResolveRunningKernel | PASS | PASS | PASS | PASS | PASS |
-| all rows (`passed/total`) | 38/38 | 39/39 (3) | 37/40 | 37/40 | 39/39 (3) |
+| all rows (`passed/total`) | 38/38 | 39/39 (3) | 39/39 (3) | 37/40 | 37/40 |
 
 (1) `attach program gate_tcp_sendmsg: create raw tracepoint: not supported`.
 `Instantiate` attaches the programs in name order. `gate_set_state` (tp_btf)
@@ -179,8 +192,8 @@ Verifier notes for later kernel work:
 
 | §5.4 step | Result |
 | --- | --- |
-| 1. One map of each §5.1 type and one program of each §7 attach type load via cilium/ebpf | **Load: PASS** on all kernels (5.15, 6.1, 6.8; both arches). **Attach: PASS** on x86_64 5.15 and 6.1, and on arm64 6.8. **FAIL** on arm64 6.1 and 5.15 for `fentry`/`fexit` (kernel limitation, see (1)). |
-| 2. Field reads of `sock_common`, `tcp_sock`, `sock_cgroup_data`, `kernfs_node`, `msghdr`, `sk_buff` return correct values | **PARTIAL.** The read mechanism passes. 14 fields are verified, 13 are resolved-only, and `daddr6` is read but not asserted. Details below the table. |
+| 1. One map of each §5.1 type and one program of each §7 attach type load via cilium/ebpf | **Load: PASS** on all kernels (5.15, 6.1, 6.8; both arches). **Attach: PASS** on x86_64 5.15 and 6.1, and on arm64 6.8. **FAIL** on arm64 6.1 and 5.15: the fexit attach was observed failing (`ENOTSUPP`); fentry is inferred to fail from the kernel config and upstream history, not observed (kernel limitation, see (1)). |
+| 2. Field reads of `sock_common`, `tcp_sock`, `sock_cgroup_data`, `kernfs_node`, `msghdr`, `sk_buff` return correct values | **PARTIAL.** The read mechanism passes. 14 fields are verified, 1 (`sk_v6_daddr`) is read but not asserted, and 13 are resolved-only. Details below the table. |
 | Read mechanism | **Userspace offset injection** (the §5.4 fallback). Native CO-RE is absent from the Rust toolchain. Re-scoping to C/libbpf is **not** needed: step 1's toolchain question (aya objects through cilium/ebpf) passed. |
 
 Step 2, field by field (`KernelLayout` has 28 fields):
@@ -217,12 +230,16 @@ Not applied; `docs/SRS.md` is unchanged.
 1. **NFR-6, arm64 kernel floor.** Change "Requires Linux Kernel `>= 5.15`" to
    "`>= 5.15` on x86_64 and `>= 6.4` on arm64. On arm64, `fentry`/`fexit` on
    kernel functions need `CONFIG_DYNAMIC_FTRACE_WITH_DIRECT_CALLS`, which
-   arm64 gained in 6.4." Measured: arm64 6.1 and 5.15 fail with `ENOTSUPP`,
-   arm64 6.8 passes.
+   arm64 gained in 6.4." Measured: the fexit attach fails with `ENOTSUPP` on
+   arm64 6.1 and 5.15 and passes on arm64 6.8. The fentry attach was not
+   observed failing; it is inferred from the kernel config and upstream
+   history (note (1)).
 2. **AC-1 and §5.4 kernel list.** Make it per arch: x86_64 `5.15`, `6.1`,
-   `6.6+`; arm64 `6.6+` (the first LTS at or above 6.4). The Phase-0 matrix
-   then has an arm64 6.6+ row (6.8 here) in place of arm64 6.1. Keep an x86_64
-   6.1 row; this report used Debian 12 x86_64 for it.
+   `6.6+`; arm64 `6.6+` (the first LTS at or above 6.4). The x86_64 `6.6+`
+   entry is unverified: no x86_64 kernel at or above 6.6 was run (see Open
+   items). The Phase-0 matrix then has an arm64 6.6+ row (6.8 here) in place
+   of arm64 6.1. Keep an x86_64 6.1 row; this report used Debian 12 x86_64
+   for it, now a required row.
 3. **Startup error (FR-4 or NFR-6).** When a required hook fails to attach
    with `ENOTSUPP` on arm64, `receptord` should fail with a message naming the
    kernel floor, not a bare attach error. The alternative, loading without
@@ -257,6 +274,10 @@ and kprobes would need per-arch `pt_regs` code.
   sensor tests. Until all of these pass, §5.4 step 2 stays PARTIAL.
 - No fentry attach failure was observed on arm64 below 6.4, because the
   fexit failure rolls back first (note (1)). The fentry failure is inferred.
+- No x86_64 kernel at or above 6.6 was run. The only 6.6+ row is arm64 6.8
+  (Ubuntu 24.04 GA), and 6.8 is not an upstream LTS kernel, while AC-1 says
+  "`6.6+` LTS". So AC-1 is unproven on x86_64 6.6+ and on any LTS kernel at
+  or above 6.6; amendment 2's x86_64 `6.6+` entry rests on this gap.
 - No arm64 6.4 kernel was tested. The 6.4 floor comes from upstream history,
   checked only at 6.1 (fails) and 6.8 (passes).
 - The x86_64 rows run under QEMU TCG emulation, not on hardware. Verifier and
@@ -266,8 +287,8 @@ and kprobes would need per-arch `pt_regs` code.
 ## Reproducing
 
 ```
-make matrix                                   # colima + the two required Lima VMs
-MATRIX_INFO_VMS="ubuntu-2204-arm64 debian-12-x86_64" make matrix
+make matrix                                   # required rows: colima, ubuntu-2204-x86_64, debian-12-x86_64
+MATRIX_INFO_VMS="debian-12-arm64 ubuntu-2204-arm64" make matrix   # all five kernels
 ```
 
 The Lima VMs are defined in `deploy/matrix/*.yaml`. The first run creates

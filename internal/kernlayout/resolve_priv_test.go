@@ -14,7 +14,7 @@ import (
 
 func TestResolveRunningKernel(t *testing.T) {
 	if os.Geteuid() != 0 {
-		t.Skip("needs root to read /sys/kernel/btf/vmlinux")
+		t.Skip("run as root through make test-priv (/sys/kernel/btf/vmlinux itself is mode 0444)")
 	}
 	spec, err := btf.LoadKernelSpec()
 	if err != nil {
