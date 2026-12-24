@@ -1,0 +1,7 @@
+# bpfel-unknown-none is a tier-3 target: it needs nightly and build-std.
+# deploy/dev/Dockerfile installs exactly this channel (the Makefile passes it
+# as RUST_NIGHTLY), so this file is the single place the nightly is pinned.
+[toolchain]
+channel = "nightly-2026-12-24"
+profile = "minimal"
+components = ["rust-src"]

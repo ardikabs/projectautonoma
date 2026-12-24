@@ -1,0 +1,13 @@
+[package]
+name = "receptord-ebpf"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+# Probe programs for the Phase-0 toolchain gate. Empty for now.
+gate = []
+
+[[bin]]
+name = "receptord-ebpf"
+path = "src/main.rs"
