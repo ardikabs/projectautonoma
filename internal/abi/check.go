@@ -1,0 +1,106 @@
+package abi
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"unsafe"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+)
+
+// mapShape is what a §5.1 map must look like in the ELF.
+type mapShape struct {
+	name      string
+	typ       ebpf.MapType
+	keySize   uint32
+	valueSize uint32
+	// ring buffers have no key/value; their size is MaxEntries in bytes.
+	ringBytes uint32
+}
+
+func size[T any]() uint32 {
+	var v T
+	return uint32(unsafe.Sizeof(v))
+}
+
+// mapInventory is docs/SRS.md §5.1, with sizes taken from the Go mirror types
+// so the ELF is checked against what userspace will read and write.
+var mapInventory = []mapShape{
+	{name: "FLOW_STATS_0", typ: ebpf.LRUCPUHash, keySize: size[FlowKey](), valueSize: size[FlowMetrics]()},
+	{name: "FLOW_STATS_1", typ: ebpf.LRUCPUHash, keySize: size[FlowKey](), valueSize: size[FlowMetrics]()},
+	{name: "FLOW_EPOCH", typ: ebpf.Array, keySize: 4, valueSize: 4},
+	{name: "SOCK_CTX", typ: ebpf.SkStorage, keySize: 4, valueSize: size[SockCtx]()},
+	{name: "PRECURSOR_EVENTS", typ: ebpf.RingBuf, ringBytes: 512 * 1024},
+	{name: "PRECURSOR_RATELIMIT", typ: ebpf.PerCPUArray, keySize: 4, valueSize: size[RateLimitState]()},
+	{name: "DROP_REASON_FILTER", typ: ebpf.Hash, keySize: 4, valueSize: 1},
+	{name: "RECEPTOR_TELEMETRY", typ: ebpf.PerCPUArray, keySize: 4, valueSize: size[ReceptorCounters]()},
+}
+
+// CheckMapSizes verifies that spec declares every map of docs/SRS.md §5.1
+// with the expected type and key/value sizes (for PRECURSOR_EVENTS, the
+// expected byte size). It runs before anything reaches the kernel, so an ABI
+// drift between the BPF object and this package stops the load with an error
+// naming the map. Maps outside the inventory are ignored.
+func CheckMapSizes(spec *ebpf.CollectionSpec) error {
+	var errs []error
+	for _, want := range mapInventory {
+		m, ok := spec.Maps[want.name]
+		if !ok {
+			errs = append(errs, fmt.Errorf("map %s: missing from the BPF object", want.name))
+			continue
+		}
+		if m.Type != want.typ {
+			errs = append(errs, fmt.Errorf("map %s: type %s, want %s", want.name, m.Type, want.typ))
+			continue
+		}
+		if want.typ == ebpf.RingBuf {
+			if m.MaxEntries != want.ringBytes {
+				errs = append(errs, fmt.Errorf("map %s: size %d bytes, want %d", want.name, m.MaxEntries, want.ringBytes))
+			}
+			continue
+		}
+		if m.KeySize != want.keySize {
+			errs = append(errs, fmt.Errorf("map %s: key size %d, want %d", want.name, m.KeySize, want.keySize))
+		}
+		if m.ValueSize != want.valueSize {
+			errs = append(errs, fmt.Errorf("map %s: value size %d, want %d", want.name, m.ValueSize, want.valueSize))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// forbiddenHelpers are the helpers that could alter kernel or application
+// behaviour; receptord is passive (docs/SRS.md §2.2, NFR-1).
+var forbiddenHelpers = map[asm.BuiltinFunc]string{
+	asm.FnOverrideReturn:    "bpf_override_return",
+	asm.FnSendSignal:        "bpf_send_signal",
+	asm.FnProbeWriteUser:    "bpf_probe_write_user",
+	asm.FnSetsockopt:        "bpf_setsockopt",
+	asm.FnSockOpsCbFlagsSet: "bpf_sock_ops_cb_flags_set",
+}
+
+// CheckWhitelist rejects any program that is not a tracing or tracepoint
+// program, and any program that calls a forbidden helper. Errors name the
+// program and, for helpers, the helper.
+func CheckWhitelist(spec *ebpf.CollectionSpec) error {
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(spec.Programs)) {
+		prog := spec.Programs[name]
+		if prog.Type != ebpf.Tracing && prog.Type != ebpf.TracePoint {
+			errs = append(errs, fmt.Errorf("program %s: type %s not allowed (only Tracing and TracePoint)", name, prog.Type))
+		}
+		for _, ins := range prog.Instructions {
+			if !ins.IsBuiltinCall() {
+				continue
+			}
+			fn := asm.BuiltinFunc(ins.Constant)
+			if helper, bad := forbiddenHelpers[fn]; bad {
+				errs = append(errs, fmt.Errorf("program %s: calls forbidden helper %s (%d)", name, helper, fn))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

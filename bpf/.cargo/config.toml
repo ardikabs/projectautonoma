@@ -1,6 +1,15 @@
 [build]
 target = "bpfel-unknown-none"
-rustflags = ["-C", "debuginfo=2", "-C", "link-arg=--btf"]
+# --disable-expand-memcpy-in-order: by default bpf-linker passes
+# -bpf-expand-memcpy-in-order to LLVM, which also stops LLVM from expanding
+# memset inline. Every zero-filled stack struct then becomes a call to the
+# exported global `memset`, and the verifier rejects passing it uninitialised
+# stack ("Caller passes invalid args into func#1 ('memset')").
+rustflags = [
+    "-C", "debuginfo=2",
+    "-C", "link-arg=--btf",
+    "-C", "link-arg=--disable-expand-memcpy-in-order",
+]
 
 [unstable]
 build-std = ["core"]

@@ -1,13 +1,18 @@
 #![no_std]
 #![no_main]
 
-// Binary contract with userspace. No program uses these types yet, so the
-// modules are exempt from dead-code warnings until the maps and programs that
-// consume them land. The layout assertions run regardless of use.
+// Binary contract with userspace. The maps use the key/value types, but the
+// constants and some types wait for the sensor programs, so the modules are
+// exempt from dead-code warnings. The layout assertions run regardless of use.
 #[allow(dead_code)]
 mod abi;
 #[allow(dead_code)]
 mod layout;
+mod maps;
+
+// Phase-0 gate programs, one per attach type; the non-gate object has maps only.
+#[cfg(feature = "gate")]
+mod placeholders;
 
 // Every loaded BPF object carries a license string; the kernel gates GPL-only
 // helpers on it. Besides being required by later tasks, this exported static

@@ -1,0 +1,114 @@
+package abi
+
+import (
+	"bytes"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
+
+	"github.com/ardikabs/projectautonoma/internal/bpfobj"
+)
+
+func embeddedSpecs(t *testing.T) map[string]*ebpf.CollectionSpec {
+	t.Helper()
+	specs := make(map[string]*ebpf.CollectionSpec)
+	for name, obj := range map[string][]byte{"receptord": bpfobj.Receptord(), "gate": bpfobj.Gate()} {
+		spec, err := ebpf.LoadCollectionSpecFromReader(bytes.NewReader(obj))
+		if err != nil {
+			t.Fatalf("%s: parse: %v", name, err)
+		}
+		specs[name] = spec
+	}
+	return specs
+}
+
+func gateSpec(t *testing.T) *ebpf.CollectionSpec {
+	t.Helper()
+	spec := embeddedSpecs(t)["gate"]
+	if len(spec.Programs) == 0 {
+		t.Fatal("gate object has no programs")
+	}
+	return spec
+}
+
+// firstProgram returns the name of the gate object's alphabetically first
+// program, so failures are reproducible.
+func firstProgram(spec *ebpf.CollectionSpec) string {
+	return slices.Sorted(maps.Keys(spec.Programs))[0]
+}
+
+func TestCheckMapSizesAcceptsEmbedded(t *testing.T) {
+	for name, spec := range embeddedSpecs(t) {
+		if err := CheckMapSizes(spec); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestCheckMapSizesNamesMismatchedMap(t *testing.T) {
+	spec := embeddedSpecs(t)["receptord"]
+	spec.Maps["SOCK_CTX"].ValueSize = 60
+
+	err := CheckMapSizes(spec)
+	if err == nil {
+		t.Fatal("CheckMapSizes accepted a 60-byte SOCK_CTX value")
+	}
+	for _, want := range []string{"SOCK_CTX", "60", "64"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestCheckMapSizesRejectsMissingMap(t *testing.T) {
+	spec := embeddedSpecs(t)["receptord"]
+	delete(spec.Maps, "FLOW_EPOCH")
+
+	err := CheckMapSizes(spec)
+	if err == nil || !strings.Contains(err.Error(), "FLOW_EPOCH") {
+		t.Fatalf("CheckMapSizes() = %v, want an error naming FLOW_EPOCH", err)
+	}
+}
+
+func TestCheckWhitelistAcceptsEmbedded(t *testing.T) {
+	for name, spec := range embeddedSpecs(t) {
+		if err := CheckWhitelist(spec); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestCheckWhitelistRejectsForbiddenHelper(t *testing.T) {
+	spec := gateSpec(t).Copy()
+	name := firstProgram(spec)
+	prog := spec.Programs[name]
+	prog.Instructions = append(slices.Clone(prog.Instructions), asm.FnSetsockopt.Call())
+
+	err := CheckWhitelist(spec)
+	if err == nil {
+		t.Fatal("CheckWhitelist accepted a bpf_setsockopt call")
+	}
+	for _, want := range []string{name, "setsockopt"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestCheckWhitelistRejectsXDP(t *testing.T) {
+	spec := gateSpec(t).Copy()
+	name := firstProgram(spec)
+	spec.Programs[name].Type = ebpf.XDP
+
+	err := CheckWhitelist(spec)
+	if err == nil {
+		t.Fatal("CheckWhitelist accepted an XDP program")
+	}
+	if !strings.Contains(err.Error(), name) {
+		t.Errorf("error %q does not name program %q", err, name)
+	}
+}

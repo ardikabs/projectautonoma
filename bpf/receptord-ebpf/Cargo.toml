@@ -5,9 +5,12 @@ edition = "2021"
 publish = false
 
 [features]
-# Probe programs for the Phase-0 toolchain gate. Empty for now.
+# Probe programs for the Phase-0 toolchain gate (src/placeholders.rs).
 gate = []
 
 [[bin]]
 name = "receptord-ebpf"
 path = "src/main.rs"
+
+[dependencies]
+aya-ebpf = "0.3.0"
