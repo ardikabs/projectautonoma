@@ -1,0 +1,171 @@
+syntax = "proto3";
+
+package autonoma.v1;
+
+option go_package = "github.com/ardikabs/projectautonoma/api/autonoma/v1;autonomav1";
+
+// NucleusIngress is hosted by the nucleusd Control Plane and consumed by every receptord DaemonSet pod.
+service NucleusIngress {
+  rpc StreamTelemetry(stream ReceptorTelemetryBatch) returns (stream NucleusDirective);
+}
+
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  DIRECTION_INGRESS     = 1; // Service IN  (passive server / inbound)
+  DIRECTION_EGRESS      = 2; // Service OUT (active client / outbound dependency)
+}
+
+enum Protocol {
+  PROTOCOL_UNSPECIFIED = 0;
+  PROTOCOL_TCP         = 6;
+  PROTOCOL_UDP         = 17;
+}
+
+enum Family {
+  FAMILY_UNSPECIFIED = 0;
+  FAMILY_IPV4        = 2;
+  FAMILY_IPV6        = 10;
+}
+
+enum SignalKind {
+  SIGNAL_KIND_UNSPECIFIED    = 0;
+  SIGNAL_ZERO_WINDOW_LOCAL   = 1; // Local container advertised rcv_wnd == 0 (local receive backpressure)
+  SIGNAL_ZERO_WINDOW_REMOTE  = 2; // Peer advertised snd_wnd == 0 (peer receive backpressure)
+  SIGNAL_SKB_DROP            = 3; // Kernel kfree_skb actionable drop reason
+  SIGNAL_LISTEN_OVERFLOW     = 4; // Inbound SYN / accept backlog overflow (reason 1 = accept queue, 2 = SYN queue)
+  SIGNAL_CONNECT_FAILURE     = 5; // TCP connect failed; reason_code = errno (0 = aborted by application)
+}
+
+// Optional kernel-dependent capabilities active on this node.
+enum Feature {
+  FEATURE_UNSPECIFIED      = 0;
+  FEATURE_SKB_DROP_REASON  = 1; // kfree_skb reason tracepoint (Linux >= 5.17)
+  FEATURE_MEMORY_PEAK      = 2; // memory.peak (Linux >= 5.19)
+  FEATURE_PSI              = 3; // cgroup PSI files readable
+  FEATURE_PSI_CPU_FULL     = 4; // cgroup cpu.pressure "full" line present
+}
+
+message ReceptorTelemetryBatch {
+  string receptord_version    = 1;
+  string node_name            = 2;
+  string kernel_release       = 3;
+  uint64 sequence_no          = 4; // Unique per message, including each part of a split window
+
+  // Unified timeline anchors: unix_ns = boot_time_unix_ns + mono_ns
+  uint64 boot_time_unix_ns    = 5; // Recomputed per batch (CLOCK_REALTIME - CLOCK_MONOTONIC)
+  uint64 window_start_mono_ns = 6;
+  uint64 window_end_mono_ns   = 7;
+
+  ReceptorSelfHealth self_health       = 8;
+  repeated WorkloadSnapshot workloads  = 9;
+
+  // Window splitting when the serialized batch would exceed max_batch_bytes (FR-4.1)
+  uint32 window_part          = 10; // 0-based part index
+  uint32 window_part_count    = 11; // Total parts for this window (1 = not split)
+}
+
+message ReceptorSelfHealth {
+  uint64 ringbuf_events_dropped       = 1;
+  uint64 grpc_batches_dropped         = 2;
+  uint32 active_flow_entries          = 3;
+  uint32 tracked_cgroups              = 4;
+  uint64 skb_events_filtered          = 5;
+  uint64 sock_ctx_misses              = 6;
+  uint64 precursor_events_ratelimited = 7;
+  uint32 flow_map_capacity            = 8; // Effective per-epoch capacity after NFR-4 budget scaling
+  repeated Feature active_features    = 9;
+}
+
+message WorkloadSnapshot {
+  uint64 cgroup_id        = 1; // 0 = node scope (events with no owning socket)
+  string cgroup_path      = 2;
+
+  // Resolved workload metadata (populated from cgroup / kubelet / CRI metadata)
+  string namespace        = 3;
+  string pod_uid          = 4;
+  string pod_name         = 5;
+  string container_name   = 6;
+  string systemd_unit     = 7;
+  string container_id     = 11;
+
+  // Co-timestamped resource delta for endpoint <-> resource spike correlation in nucleusd
+  CgroupResourceDelta resources     = 8;
+
+  // Windowed IN and OUT TCP/UDP flow summaries (outbound endpoint list = DIRECTION_EGRESS entries)
+  repeated FlowWindowRecord flows   = 9;
+
+  // Discrete early-warning precursor events observed within [window_start_mono_ns, window_end_mono_ns]
+  repeated PrecursorRecord signals  = 10;
+}
+
+message CgroupResourceDelta {
+  uint64 sample_mono_ns               = 1;
+  uint64 cpu_usage_delta_usec         = 2;
+  uint64 cpu_throttled_delta_usec     = 3;
+  uint64 cpu_nr_throttled_delta       = 4;
+
+  uint64 memory_current_bytes         = 5;
+  uint64 memory_peak_bytes            = 6;  // 0 unless FEATURE_MEMORY_PEAK
+  uint64 memory_high_events_delta     = 7;
+  uint64 memory_oom_events_delta      = 8;
+  uint64 memory_max_events_delta      = 13;
+  uint64 memory_oom_kill_events_delta = 14;
+
+  // PSI "total" deltas; 0 unless FEATURE_PSI (and FEATURE_PSI_CPU_FULL for cpu full)
+  uint64 psi_cpu_some_delta_usec      = 9;
+  uint64 psi_cpu_full_delta_usec      = 15;
+  uint64 psi_mem_some_delta_usec      = 10;
+  uint64 psi_mem_full_delta_usec      = 11;
+  uint64 psi_io_some_delta_usec       = 12;
+  uint64 psi_io_full_delta_usec       = 16;
+}
+
+message FlowWindowRecord {
+  Direction direction    = 1;
+  Protocol  protocol     = 2;
+  Family    family       = 3;
+  bytes     remote_ip    = 4; // 4 bytes for IPv4, 16 bytes for IPv6
+  uint32    remote_port  = 5; // 0 for INGRESS (peer ephemeral ports aggregated)
+  uint32    local_port   = 6; // Service port for INGRESS; 0 for EGRESS (client ephemeral ports aggregated)
+
+  // Per-window counters (drained epoch map, reduced across CPUs; §5.3)
+  uint64 tx_bytes          = 7;
+  uint64 rx_bytes          = 8;
+  uint64 tx_packets        = 9;
+  uint64 rx_packets        = 10;
+  uint32 connect_successes = 11;
+  uint32 connect_failures  = 12;
+  uint32 connect_attempts  = 18;
+  uint32 active_closes     = 19;
+
+  // TCP transport health (0 when protocol == PROTOCOL_UDP; min/max valid only when srtt_samples > 0)
+  uint64 srtt_sum_us     = 13;
+  uint32 srtt_min_us     = 14;
+  uint32 srtt_max_us     = 15;
+  uint32 srtt_samples    = 16;
+  uint32 retransmits     = 17;
+}
+
+message PrecursorRecord {
+  uint64     mono_ns     = 1;
+  SignalKind kind        = 2;
+  Direction  direction   = 3;
+  Protocol   protocol    = 4;
+  Family     family      = 5;
+  bytes      remote_ip   = 6;
+  uint32     remote_port = 7;
+  uint32     local_port  = 8;
+  uint32     reason_code = 9; // skb_drop_reason (kernel-specific, see FR-2.3), positive errno, or listen-overflow code
+}
+
+message NucleusDirective {
+  uint64 ack_sequence_no                 = 1;
+  uint32 flush_interval_ms               = 2; // Passive harvest cadence (100..10000 ms, clamped)
+  repeated string exclude_namespaces     = 3; // e.g., ["kube-system"] if configured by operator
+  repeated string include_namespaces     = 4; // Empty = all; exclusion wins
+  repeated string include_cgroup_prefixes = 5; // Empty = all; exclusion wins
+  repeated string exclude_cgroup_prefixes = 6;
+
+  // Reserved for Milestone 2 Autonomic Reflex / "Stop-and-Go" Endpoint Gating directives from nucleusd
+  reserved 10 to 29;
+}
