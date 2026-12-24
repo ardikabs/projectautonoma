@@ -1,7 +1,9 @@
 # Informational matrix VM: Ubuntu 22.04, kernel 5.15, arm64. fentry/fexit
-# trampolines are believed to need Linux >= 6.0 on arm64, so this row shows
-# whether the 5.15 floor of NFR-6 holds on arm64. Its result does not fail
-# the matrix; scripts/matrix.sh runs it when MATRIX_INFO_VMS names it.
+# attach to kernel functions needs ftrace direct calls, which arm64 gained in
+# 6.4 (measured: attach fails on 5.15 and 6.1, passes on 6.8). So this row is
+# expected to fail the trampoline tests, pending the arm64-floor SRS decision
+# (docs/phase0-gate.md). Its result does not fail the matrix;
+# scripts/matrix.sh runs it when MATRIX_INFO_VMS names it.
 #
 #   limactl create --name=ubuntu-2204-arm64 deploy/matrix/ubuntu-2204-arm64.yaml
 minimumLimaVersion: 2.0.0

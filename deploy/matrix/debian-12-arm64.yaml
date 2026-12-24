@@ -1,8 +1,10 @@
-# Phase-0 kernel matrix VM (docs/SRS.md §5.4): Debian 12, kernel 6.1, arm64.
+# Informational matrix VM (docs/SRS.md §5.4): Debian 12, kernel 6.1, arm64.
+# arm64 kernels below 6.4 cannot attach fentry/fexit to kernel functions, so
+# this row is expected to fail the trampoline tests, pending the arm64-floor
+# SRS decision (docs/phase0-gate.md). Its result does not fail the matrix;
+# scripts/matrix.sh runs it when MATRIX_INFO_VMS names it.
 #
 #   limactl create --name=debian-12-arm64 deploy/matrix/debian-12-arm64.yaml
-#
-# scripts/matrix.sh creates, starts and stops it.
 minimumLimaVersion: 2.0.0
 base:
 - template:_images/debian-12

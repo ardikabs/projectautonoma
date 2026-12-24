@@ -6,16 +6,31 @@
 # container, runs each one as root on every kernel below, and prints one row
 # per (kernel, arch, test) with PASS or FAIL.
 #
+# Required rows, whose failures fail the run (what `make matrix` runs):
+#
 #   colima               the VM behind `docker` (Colima, 6.8 arm64), through
 #                        the dev container like `make test-priv`
 #   ubuntu-2204-x86_64   Lima, deploy/matrix/ubuntu-2204-x86_64.yaml (5.15)
+#   debian-12-x86_64     Lima, deploy/matrix/debian-12-x86_64.yaml (6.1)
+#
+# Informational rows, marked (info) and never failing the run (run them with
+# MATRIX_INFO_VMS below):
+#
 #   debian-12-arm64      Lima, deploy/matrix/debian-12-arm64.yaml (6.1)
+#   ubuntu-2204-arm64    Lima, deploy/matrix/ubuntu-2204-arm64.yaml (5.15)
+#
+# The two arm64 rows are expected to FAIL the trampoline (fentry/fexit) tests:
+# gate.TestGateFieldReads, bpfload.TestInstantiateAndCloseLeavesNoPrograms and
+# bpfload.TestInstantiateRollsBackOnAttachFailure. arm64 kernels below 6.4 lack
+# ftrace direct calls. They stay informational, not required, until the SRS
+# decides the arm64 kernel floor (docs/phase0-gate.md, "Proposed SRS
+# amendments"). All five kernels in one run:
+#
+#   MATRIX_INFO_VMS="debian-12-arm64 ubuntu-2204-arm64" make matrix
 #
 # Environment:
 #   MATRIX_VMS           Lima VMs whose failures fail the run (default above)
-#   MATRIX_INFO_VMS      informational Lima VMs (ubuntu-2204-arm64,
-#                        debian-12-x86_64); their rows are marked (info) and
-#                        never fail the run
+#   MATRIX_INFO_VMS      informational Lima VMs (default none; see above)
 #   MATRIX_SKIP_COLIMA=1 skip the colima row
 #   MATRIX_KEEP_RUNNING=1 leave VMs this script started running
 #   IMAGE, DOCKER        as in the Makefile
@@ -30,7 +45,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 docker=${DOCKER:-docker}
 image=${IMAGE:-receptord-dev:latest}
-vms=${MATRIX_VMS-ubuntu-2204-x86_64 debian-12-arm64}
+vms=${MATRIX_VMS-ubuntu-2204-x86_64 debian-12-x86_64}
 info_vms=${MATRIX_INFO_VMS-}
 pkgs="gate bpfload kernlayout"
 

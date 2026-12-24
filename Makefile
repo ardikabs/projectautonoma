@@ -79,9 +79,10 @@ test: ensure-image
 test-priv: ensure-image
 	$(PRIV_RUN) go test -count=1 -p 1 -tags privileged ./...
 
-## matrix: run the privileged tests on every Phase-0 kernel (Colima 6.8,
-## Lima 5.15 x86_64 and 6.1 arm64) and print one row per kernel, arch and
-## test. Needs limactl on the host; see scripts/matrix.sh for options.
+## matrix: run the privileged tests on the required Phase-0 kernels (Colima
+## 6.8 arm64, Lima 5.15 x86_64 and 6.1 x86_64) and print one row per kernel,
+## arch and test. The arm64 Lima rows are informational: set MATRIX_INFO_VMS
+## (see scripts/matrix.sh). Needs limactl on the host.
 matrix: ensure-image
 	DOCKER=$(DOCKER) IMAGE=$(IMAGE) scripts/matrix.sh
 
