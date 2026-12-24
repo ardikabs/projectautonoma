@@ -49,11 +49,15 @@ log() { printf '==> %s\n' "$*" >&2; }
 
 build() {
 	log "building privileged test binaries (amd64, arm64)"
-	rm -rf "$bin" "$logs"
-	mkdir -p "$bin" "$logs"
+	rm -rf "$logs"
+	mkdir -p "$logs"
+	# Clear old binaries inside the container: a host-side delete can reach
+	# Colima's shared-folder view late, and `go test -c` refuses to overwrite
+	# a file it does not recognise.
 	"$docker" run --rm -v "$root:/src" -w /src \
 		-v receptord-go-mod:/go/pkg/mod -v receptord-go-build:/cache/go-build \
 		"$image" sh -ec '
+			rm -rf .matrix/bin && mkdir -p .matrix/bin
 			for arch in amd64 arm64; do
 				for pkg in '"$pkgs"'; do
 					CGO_ENABLED=0 GOOS=linux GOARCH=$arch \
@@ -190,8 +194,9 @@ stop_started() {
 }
 trap stop_started EXIT
 
-build
+mkdir -p "$out"
 : >"$results"
+build
 [ "${MATRIX_SKIP_COLIMA:-}" = 1 ] || run_colima
 for vm in $vms; do
 	run_lima "$vm" yes

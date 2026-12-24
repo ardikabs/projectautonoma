@@ -15,15 +15,16 @@ objects in `internal/bpfobj` committed with this report.
   on 6.1 and 6.8), so a fixed layout would be wrong.
 - **§5.4 step 1: PASS on x86_64, FAIL on arm64 below 6.4.** The object loads
   on every kernel: the verifier accepts all three programs and the kernel
-  creates every map. But `fentry`/`fexit` programs on kernel functions cannot
-  attach on arm64 6.1 or arm64 5.15 (`create raw tracepoint: not supported`).
-  This is a kernel limitation, not a toolchain one. `tp_btf` attaches
-  everywhere.
-- **§5.4 step 2: PASS for every field the probes read, on every kernel where
-  the probe attaches.** The fields come from `sock_common`, `sock`,
-  `sock_cgroup_data`, `cgroup`, `kernfs_node`, `tcp_sock` and `msghdr`. On
-  arm64 6.1 only the `tp_btf` reads could be observed. `sk_buff` fields
-  resolve on every kernel, but no gate probe reads them yet (see Open items).
+  creates every map. But on arm64 6.1 and arm64 5.15 the fexit program
+  `gate_tcp_sendmsg` fails to attach (`create raw tracepoint: not
+  supported`). This is a kernel limitation, not a toolchain one. `tp_btf`
+  attaches everywhere. See note (1) on what this run did and did not observe
+  for fentry.
+- **§5.4 step 2: PARTIAL.** The read mechanism passes. 14 of the 28
+  `KernelLayout` fields are read by a probe and checked against known values;
+  the other 13 are resolved-only (`daddr6` is read but not asserted). The
+  full lists are in the Verdict. The resolved-only fields are assigned to the
+  Plan 2 sensor tests on this same matrix.
 - **SRS amendment needed:** an arm64 kernel floor of 6.4 for NFR-6 and AC-1
   (see below).
 
@@ -49,23 +50,34 @@ everywhere and are counted in the totals below.
 | Test | colima 6.8 arm64 | ubuntu 5.15 x86_64 | debian 6.1 arm64 | ubuntu 5.15 arm64 (info) | debian 6.1 x86_64 (info) |
 | --- | --- | --- | --- | --- | --- |
 | gate.TestGateFieldReads | PASS | PASS | FAIL (1) | FAIL (1) | PASS |
+| gate.TestGateSetStateOnly | PASS | n/r (3) | PASS | PASS | n/r (3) |
 | bpfload.TestInstantiateAndCloseLeavesNoPrograms | PASS | PASS | FAIL (1) | FAIL (1) | PASS |
 | bpfload.TestInstantiateLoadsMapsOnlyObject | PASS | PASS | PASS | PASS | PASS |
 | bpfload.TestInstantiateRollsBackOnBadAttachTarget | PASS | PASS | PASS | PASS | PASS |
 | bpfload.TestInstantiateRollsBackOnAttachFailure | PASS | PASS | FAIL (2) | FAIL (2) | PASS |
 | kernlayout.TestResolveRunningKernel | PASS | PASS | PASS | PASS | PASS |
-| all rows (`passed/total`) | 37/37 | 39/39 | 36/39 | 36/39 | 39/39 |
+| all rows (`passed/total`) | 38/38 | 39/39 (3) | 37/40 | 37/40 | 39/39 (3) |
 
 (1) `attach program gate_tcp_sendmsg: create raw tracepoint: not supported`.
 `Instantiate` attaches the programs in name order. `gate_set_state` (tp_btf)
-attaches. The first fexit program then fails with `ENOTSUPP` (524) from the
-kernel, and `Instantiate` rolls back. The load itself succeeds: the
+attaches. The fexit program `gate_tcp_sendmsg` then fails with `ENOTSUPP`
+(524) from the kernel, and `Instantiate` rolls back at that first failure.
+So the fentry program `gate_udp_sendmsg` is never attempted, and this run
+did not observe an fentry attach failure. The conclusion that fentry fails
+too rests on the kernel config and upstream history below: fentry and fexit
+use the same trampoline and direct-call path. The load itself succeeds: the
 verifier accepted all three programs.
 
 (2) `error "attach program gate_tcp_sendmsg: create raw tracepoint: not
 supported" does not name program gate_udp_sendmsg`. The test injects a
 failure on the last attach, but the real attach fails first, for the same
 reason as (1).
+
+(3) `TestGateSetStateOnly` was added in fix round 1, after the x86_64 rows
+ran. Only colima, debian-12-arm64 and ubuntu-2204-arm64 were rerun. The
+x86_64 totals are from the earlier run, which did not have this test. Its
+checks are a subset of `TestGateFieldReads`, which passes on both x86_64
+rows.
 
 Cause: attaching `fentry`/`fexit` to a kernel function needs ftrace direct
 calls. The arm64 kernels lack them: the configs of both arm64 VMs have no
@@ -74,14 +86,20 @@ calls. The arm64 kernels lack them: the configs of both arm64 VMs have no
 trampoline in 6.0 and direct-call support in 6.4. The matrix shows only the
 two ends: 6.1 fails and 6.8 passes. I did not test a 6.4 kernel.
 
-Diagnostic on the failing arm64 rows. This was a temporary test, not
-committed: it loaded the gate object without the two trampoline programs and
-ran the `gate_set_state` half of `TestGateFieldReads`. It passed on arm64 6.1
-and arm64 5.15: cgroup id, family, dport, num and daddr4 were correct, and
-`userlocks` was `0` for an unbound client and `12` for a bound one. So the
-`sock_common`, `sock_cgroup_data`, `cgroup` and `kernfs_node` reads, and the
-`sk_userlocks` bitfield read, are correct on the arm64 kernels too. Only the
-trampoline attach fails.
+`gate.TestGateSetStateOnly` covers the arm64 kernels below 6.4. It deletes
+the two trampoline programs from the spec, loads `gate_set_state` alone, and
+checks slot 0 for an unbound dial and then a bound-port dial. On arm64 6.1
+(cgroup id 2330) and arm64 5.15 (cgroup id 4159) it found the following:
+
+- hits went 1, then 2;
+- `cgroup_id` equals the inode of the process's own cgroup directory;
+- family = 2, dport = P, `num` is the client's local port, and daddr4 =
+  127.0.0.1;
+- userlocks was 0 for the unbound dial and 12 for the bound one.
+
+So on those kernels the reads of `sk_family`, `sk_num`, `sk_dport`,
+`sk_daddr`, `sk_cgroup`, `cgroup_kn`, `kn_id` and the `sk_userlocks`
+bitfield are correct. Only the trampoline attach fails.
 
 What `TestGateFieldReads` observed:
 
@@ -162,8 +180,35 @@ Verifier notes for later kernel work:
 | §5.4 step | Result |
 | --- | --- |
 | 1. One map of each §5.1 type and one program of each §7 attach type load via cilium/ebpf | **Load: PASS** on all kernels (5.15, 6.1, 6.8; both arches). **Attach: PASS** on x86_64 5.15 and 6.1, and on arm64 6.8. **FAIL** on arm64 6.1 and 5.15 for `fentry`/`fexit` (kernel limitation, see (1)). |
-| 2. Field reads of `sock_common`, `tcp_sock`, `sock_cgroup_data`, `kernfs_node`, `msghdr`, `sk_buff` return correct values | **PASS** for `sock_common`, `sock`, `sock_cgroup_data`, `cgroup`, `kernfs_node`, `tcp_sock` and `msghdr` on 5.15, 6.1 and 6.8 (x86_64 5.15 and 6.1, arm64 6.8; `tp_btf` reads also on arm64 5.15 and 6.1). **Not verified for `sk_buff`**: the offsets resolve on every kernel, but no probe reads them yet. |
+| 2. Field reads of `sock_common`, `tcp_sock`, `sock_cgroup_data`, `kernfs_node`, `msghdr`, `sk_buff` return correct values | **PARTIAL.** The read mechanism passes. 14 fields are verified, 13 are resolved-only, and `daddr6` is read but not asserted. Details below the table. |
 | Read mechanism | **Userspace offset injection** (the §5.4 fallback). Native CO-RE is absent from the Rust toolchain. Re-scoping to C/libbpf is **not** needed: step 1's toolchain question (aya objects through cilium/ebpf) passed. |
+
+Step 2, field by field (`KernelLayout` has 28 fields):
+
+- **Verified (14): a probe reads the field and the test checks the value.**
+  - On every row where all three probes attach (x86_64 5.15, x86_64 6.1 and
+    arm64 6.8): all 14, through `TestGateFieldReads`.
+  - On arm64 6.1 and 5.15: only the 8 `tp_btf` fields, through
+    `TestGateSetStateOnly`.
+
+  | Probe | Fields |
+  | --- | --- |
+  | `tp_btf` (`gate_set_state`), 8 fields | `sk_family`, `sk_num`, `sk_dport`, `sk_daddr`, `sk_cgroup`, `sk_userlocks` (bitfield), `cgroup_kn`, `kn_id` |
+  | `fexit` (`gate_tcp_sendmsg`), 5 fields | `tp_srtt_us`, `tp_snd_wnd`, `tp_rcv_wnd`, `tp_bytes_acked`, `tp_segs_out` |
+  | `fentry` (`gate_udp_sendmsg`), 1 field | `msg_name` |
+
+  So on 6.1 the `tcp_sock` and `msghdr` reads are verified only on x86_64.
+- **Read but not asserted (1):** `sk_v6_daddr`. `gate_set_state` captures it
+  into `daddr6`, but no test checks the value.
+- **Resolved-only (13): offsets resolve on every kernel, but no probe reads
+  them.**
+  - `sock`: `sk_state`, `sk_err`, `sk_ack_backlog`, `sk_max_ack_backlog`,
+    `sk_protocol`.
+  - `tcp_sock`: `tp_bytes_received`, `tp_segs_in`.
+  - `inet_connection_sock`: `icsk_accept_qlen`.
+  - `msghdr`: `msg_namelen`.
+  - `sk_buff`: `skb_head`, `skb_network_header`, `skb_transport_header`,
+    `skb_sk`.
 
 ## Proposed SRS amendments
 
@@ -183,10 +228,11 @@ Not applied; `docs/SRS.md` is unchanged.
    kernel floor, not a bare attach error. The alternative, loading without
    the fentry/fexit sensors on old arm64 kernels, would silently drop FR-1
    volume and UDP accounting. That is a product decision.
-4. **§5.4 step 2, `sk_buff`.** State that the `sk_buff` reads (`head`,
-   `network_header`, `transport_header`, `sk`) are verified by the
-   `kfree_skb` and `skb_consume_udp` sensor tests. Alternatively, add an
-   `sk_buff` gate probe before those sensors land.
+4. **§5.4 step 2, completion.** State that the 13 resolved-only fields, and
+   the `sk_v6_daddr` value, are verified by the Plan 2 sensor tests on this
+   same kernel matrix. The fields are listed under Verdict. They include all
+   four `sk_buff` fields, which the `kfree_skb` and `skb_consume_udp` sensors
+   read. Step 2 becomes PASS only when those tests pass.
 5. **§5.4 fallback wording.** Record that the fallback was adopted on
    measurement (`CoreRelocCount = 0` for both objects), so later sections can
    say "kernel reads use injected offsets" without hedging on CO-RE.
@@ -198,7 +244,19 @@ and kprobes would need per-arch `pt_regs` code.
 
 ## Open items
 
-- `sk_buff` field reads are unverified (amendment 4).
+- **The 13 resolved-only fields are assigned to the Plan 2 sensor tests**,
+  run on this same matrix (`make matrix`, with the same five kernels):
+  - `sk_state`, `sk_err`, `sk_ack_backlog`, `sk_max_ack_backlog`,
+    `sk_protocol`;
+  - `tp_bytes_received`, `tp_segs_in`;
+  - `icsk_accept_qlen`;
+  - `msg_namelen`;
+  - `skb_head`, `skb_network_header`, `skb_transport_header`, `skb_sk`.
+
+  The `sk_v6_daddr` value is also still unasserted; it belongs with the IPv6
+  sensor tests. Until all of these pass, §5.4 step 2 stays PARTIAL.
+- No fentry attach failure was observed on arm64 below 6.4, because the
+  fexit failure rolls back first (note (1)). The fentry failure is inferred.
 - No arm64 6.4 kernel was tested. The 6.4 floor comes from upstream history,
   checked only at 6.1 (fails) and 6.8 (passes).
 - The x86_64 rows run under QEMU TCG emulation, not on hardware. Verifier and

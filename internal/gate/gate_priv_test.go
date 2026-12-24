@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -49,7 +50,16 @@ type gateFixture struct {
 	target *ebpf.Map
 }
 
+// loadGate loads the gate object with the running kernel's layout and
+// attaches all of its programs.
 func loadGate(t *testing.T) *gateFixture {
+	t.Helper()
+	return loadGatePrograms(t, nil)
+}
+
+// loadGatePrograms is loadGate restricted to the programs named in keep; nil
+// keeps all of them.
+func loadGatePrograms(t *testing.T, keep []string) *gateFixture {
 	t.Helper()
 	kspec, err := btf.LoadKernelSpec()
 	if err != nil {
@@ -62,6 +72,13 @@ func loadGate(t *testing.T) *gateFixture {
 	spec, err := bpfload.ParseSpec(bpfobj.Gate())
 	if err != nil {
 		t.Fatal(err)
+	}
+	if keep != nil {
+		for name := range spec.Programs {
+			if !slices.Contains(keep, name) {
+				delete(spec.Programs, name)
+			}
+		}
 	}
 	objs, err := bpfload.Instantiate(spec, abi.ReceptorConfig{Layout: layout})
 	if err != nil {
@@ -419,6 +436,82 @@ func TestGateFieldReads(t *testing.T) {
 			t.Errorf("udp_sendmsg cgroup_id = %d, want %d", obs.CgroupID, cgid)
 		}
 	})
+
+	closed = true
+	if err := f.objs.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	requireNoGatePrograms(t)
+}
+
+// TestGateSetStateOnly runs the tp_btf probe alone. On arm64 below 6.4 the
+// fentry/fexit probes cannot attach, so TestGateFieldReads fails there before
+// it reads anything; this test still checks the sock, sock_cgroup_data,
+// cgroup and kernfs_node reads (and the sk_userlocks bitfield) on those
+// kernels.
+func TestGateSetStateOnly(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("needs root to load BPF programs")
+	}
+	cgid := selfCgroupID(t)
+
+	f := loadGatePrograms(t, []string{"gate_set_state"})
+	closed := false
+	defer func() {
+		if !closed {
+			f.objs.Close()
+		}
+	}()
+	if got := len(f.objs.Collection.Programs); got != 1 {
+		t.Fatalf("%d programs loaded, want only gate_set_state", got)
+	}
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	p := ln.Addr().(*net.TCPAddr).Port
+	f.setTarget(t, p)
+
+	dialAndCheck := func(d *net.Dialer, wantHits uint8, bound bool) {
+		t.Helper()
+		acc := acceptOne(ln)
+		c, err := d.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		accepted(t, acc).Close()
+		localPort := c.LocalAddr().(*net.TCPAddr).Port
+
+		obs := f.observation(t, slotSetState)
+		if obs.Hits < wantHits {
+			t.Fatalf("set_state hits = %d, want >= %d", obs.Hits, wantHits)
+		}
+		if obs.CgroupID != cgid {
+			t.Errorf("set_state cgroup_id = %d, want %d", obs.CgroupID, cgid)
+		}
+		if obs.Family != afInet {
+			t.Errorf("set_state family = %d, want %d", obs.Family, afInet)
+		}
+		if int(obs.Dport) != p {
+			t.Errorf("set_state dport = %d, want %d", obs.Dport, p)
+		}
+		if int(obs.Num) != localPort {
+			t.Errorf("set_state num = %d, want the client's local port %d", obs.Num, localPort)
+		}
+		if got := addr4(obs.Daddr4); got != loopback4 {
+			t.Errorf("set_state daddr4 = %v, want %v", got, loopback4)
+		}
+		if got := obs.Userlocks&sockBindportLock != 0; got != bound {
+			t.Errorf("set_state userlocks = %#x: SOCK_BINDPORT_LOCK set = %v, want %v", obs.Userlocks, got, bound)
+		}
+	}
+
+	dialAndCheck(&net.Dialer{}, 1, false)
+	r := freePort(t)
+	dialAndCheck(&net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IP(loopback4[:]), Port: r}}, 2, true)
 
 	closed = true
 	if err := f.objs.Close(); err != nil {
