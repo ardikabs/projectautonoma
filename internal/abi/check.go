@@ -82,14 +82,31 @@ var forbiddenHelpers = map[asm.BuiltinFunc]string{
 	asm.FnSockOpsCbFlagsSet: "bpf_sock_ops_cb_flags_set",
 }
 
-// CheckWhitelist rejects any program that is not a tracing or tracepoint
-// program, and any program that calls a forbidden helper. Errors name the
-// program and, for helpers, the helper.
+// tracingAttachTypes are the Tracing attach types receptord may use: fentry,
+// fexit and tp_btf. Others are excluded on purpose: fmod_ret
+// (AttachModifyReturn) can rewrite kernel return values, and iterators are
+// not passive hooks.
+var tracingAttachTypes = map[ebpf.AttachType]bool{
+	ebpf.AttachTraceFEntry: true,
+	ebpf.AttachTraceFExit:  true,
+	ebpf.AttachTraceRawTp:  true,
+}
+
+// CheckWhitelist rejects any program that is not a tracepoint program or a
+// tracing program attached as fentry, fexit or tp_btf, and any program that
+// calls a forbidden helper. Errors name the program and the offending type,
+// attach type or helper.
 func CheckWhitelist(spec *ebpf.CollectionSpec) error {
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(spec.Programs)) {
 		prog := spec.Programs[name]
-		if prog.Type != ebpf.Tracing && prog.Type != ebpf.TracePoint {
+		switch {
+		case prog.Type == ebpf.TracePoint:
+		case prog.Type == ebpf.Tracing:
+			if !tracingAttachTypes[prog.AttachType] {
+				errs = append(errs, fmt.Errorf("program %s: tracing attach type %s not allowed (only fentry, fexit and tp_btf)", name, prog.AttachType))
+			}
+		default:
 			errs = append(errs, fmt.Errorf("program %s: type %s not allowed (only Tracing and TracePoint)", name, prog.Type))
 		}
 		for _, ins := range prog.Instructions {

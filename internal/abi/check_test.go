@@ -112,3 +112,23 @@ func TestCheckWhitelistRejectsXDP(t *testing.T) {
 		t.Errorf("error %q does not name program %q", err, name)
 	}
 }
+
+func TestCheckWhitelistRejectsTracingAttachTypes(t *testing.T) {
+	for _, at := range []ebpf.AttachType{ebpf.AttachModifyReturn, ebpf.AttachTraceIter} {
+		t.Run(at.String(), func(t *testing.T) {
+			spec := gateSpec(t).Copy()
+			name := firstProgram(spec)
+			spec.Programs[name].AttachType = at
+
+			err := CheckWhitelist(spec)
+			if err == nil {
+				t.Fatalf("CheckWhitelist accepted a Tracing program with attach type %s", at)
+			}
+			for _, want := range []string{name, at.String()} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not mention %q", err, want)
+				}
+			}
+		})
+	}
+}
