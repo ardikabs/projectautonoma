@@ -54,9 +54,28 @@ func TestResolveRunningKernel(t *testing.T) {
 		{"icsk_accept_qlen", layout.IcskAcceptQlen, 4},
 		{"msg_name", layout.MsgName, 8},
 		{"skb_sk", layout.SkbSk, 8},
+		{"skb_protocol", layout.SkbProtocol, 2},
 	} {
 		if c.loc.Size != c.size {
 			t.Errorf("%s: size = %d, want %d", c.name, c.loc.Size, c.size)
+		}
+	}
+
+	reasons, supported, err := ResolveDropReasons(spec, nil)
+	if err != nil {
+		t.Fatalf("ResolveDropReasons: %v", err)
+	}
+	t.Logf("kfree_skb reason supported=%v actionable_reasons=%d", supported, len(reasons))
+	if supported {
+		if len(reasons) == 0 {
+			t.Error("kfree_skb reason is supported but ResolveDropReasons returned 0 actionable reasons")
+		}
+		for _, denied := range DefaultDropReasonDenylist {
+			for code, name := range reasons {
+				if name == denied {
+					t.Errorf("benign reason %s (%d) present in actionable set", name, code)
+				}
+			}
 		}
 	}
 }

@@ -3,3 +3,6 @@
 .claude/worktrees/
 bpf/target/
 .matrix/
+bin/
+.bench/
+.ebpf-build/

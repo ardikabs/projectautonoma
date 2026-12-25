@@ -1,0 +1,67 @@
+# k3d/MVP only: the HTTP API on 8080 (read-only, plaintext, unauthenticated,
+# covering the whole cluster) and a fixed 256Mi memory limit. Do not apply to
+# shared clusters.
+#
+# nucleusd ingress. The gRPC ingest (7443) is mTLS, which authenticates the
+# client; this policy is the second layer, so only the receptord pods may even
+# reach the port: the pods of the receptord DaemonSet, selected by its pod
+# labels in this namespace. A pod elsewhere that connects to 7443 is dropped
+# here; a pod that carries the receptord labels reaches the port and then fails
+# the TLS handshake without a client certificate the CA signed.
+#
+# The HTTP API and /metrics (8080) are restricted to:
+#   - pods in autonoma-system (same namespace)
+#   - pods in any namespace labeled kubernetes.io/metadata.name: monitoring
+#   - pods in any namespace labeled autonoma.dev/metrics-reader: "true"
+#
+# Operators can grant a Prometheus scraper (or ad-hoc reader) outside
+# autonoma-system and monitoring access by adding the pod label
+# autonoma.dev/metrics-reader="true" to the scraper pod template.
+#
+# Local-node traffic from kubelet (liveness/readiness probes and `kubectl
+# port-forward`) still reaches 8080 because Kubernetes NetworkPolicy always
+# permits connections from a pod's own host node. Note for scripts/bench-k3d.sh:
+# it reads /v1/nodes through the kube-apiserver service proxy; on single-node
+# k3d the API server shares the pod's node so that works under the same rule.
+# On multi-node clusters where kube-apiserver runs on a different control-plane
+# node than nucleusd, strict CNIs may block remote control-plane proxy traffic
+# to 8080 unless you use `kubectl port-forward` or allow control-plane node IPs.
+#
+# A NetworkPolicy is enforced only by a CNI or controller that implements it.
+# k3s (and so k3d) ships one (kube-router's network policy controller); some
+# CNIs, flannel on its own for example, ignore policies silently.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nucleusd-ingress
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: nucleusd
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: receptord
+              app.kubernetes.io/part-of: autonoma
+      ports:
+        - protocol: TCP
+          port: 7443
+    - from:
+        - podSelector: {}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              autonoma.dev/metrics-reader: "true"
+      ports:
+        - protocol: TCP
+          port: 8080

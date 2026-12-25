@@ -310,7 +310,7 @@ func TestResolveRejectsMalformedPath(t *testing.T) {
 	}
 }
 
-// A synthetic kernel with all 28 members at distinct offsets, nested the way
+// A synthetic kernel with all 29 members at distinct offsets, nested the way
 // the real structs nest them. Pins every field to its destination in
 // KernelLayout.
 func TestResolveAllFields(t *testing.T) {
@@ -362,8 +362,9 @@ func TestResolveAllFields(t *testing.T) {
 	}}}
 	headers := func(base uint32) []btf.Member {
 		return []btf.Member{
-			field("transport_header", u16t, base),
-			field("network_header", u16t, base+2),
+			field("protocol", u16t, base),
+			field("transport_header", u16t, base+2),
+			field("network_header", u16t, base+4),
 		}
 	}
 
@@ -444,9 +445,10 @@ func TestResolveAllFields(t *testing.T) {
 		MsgNamelen: f(8, 4),
 
 		SkbHead:            f(0xc8, 8),
-		SkbNetworkHeader:   f(0xb2+2, 2),
-		SkbTransportHeader: f(0xb2, 2),
+		SkbNetworkHeader:   f(0xb2+4, 2),
+		SkbTransportHeader: f(0xb2+2, 2),
 		SkbSk:              f(24, 8),
+		SkbProtocol:        f(0xb2, 2),
 	}
 	if got != want {
 		t.Errorf("layout mismatch\n got  %+v\n want %+v", got, want)

@@ -1,0 +1,250 @@
+# k3d/MVP only: nucleusd's HTTP API (read-only, plaintext, unauthenticated,
+# covering the whole cluster) is what this DaemonSet's telemetry feeds, and the
+# memory limit is a fixed 256Mi. Do not apply to shared clusters.
+#
+# receptord: the node agent. One pod per node loads the eBPF sensors and
+# streams per-window telemetry to nucleusd over mTLS. With --tls-csr, receptord
+# generates an in-memory key, submits a certificates.k8s.io/v1 CSR for signer
+# autonoma.dev/receptord-client, rotates the client certificate before expiry,
+# reads the public CA bundle from the autonoma-ca Secret, and checks that
+# nucleusd's certificate carries --tls-server-name. For plaintext gRPC in a dev
+# cluster, deploy overlays/insecure.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: receptord
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: receptord
+    app.kubernetes.io/part-of: autonoma
+---
+# --kube=auto resolves a cgroup to pod, namespace and container name with a
+# pod informer scoped to the receptord's own node. That needs list and watch
+# on pods, cluster-wide because the pods live in every namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: autonoma-receptord
+  labels:
+    app.kubernetes.io/name: receptord
+    app.kubernetes.io/part-of: autonoma
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests"]
+    verbs: ["create", "get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: autonoma-receptord
+  labels:
+    app.kubernetes.io/name: receptord
+    app.kubernetes.io/part-of: autonoma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: autonoma-receptord
+subjects:
+  - kind: ServiceAccount
+    name: receptord
+    namespace: autonoma-system
+---
+# Read and watch the public CA certificate published by nucleusd in autonoma-ca.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: autonoma-receptord-ca
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: receptord
+    app.kubernetes.io/part-of: autonoma
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["autonoma-ca"]
+    verbs: ["get", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: autonoma-receptord-ca
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: receptord
+    app.kubernetes.io/part-of: autonoma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: autonoma-receptord-ca
+subjects:
+  - kind: ServiceAccount
+    name: receptord
+    namespace: autonoma-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: receptord
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: receptord
+    app.kubernetes.io/part-of: autonoma
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: receptord
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  # A pod that loads the sensors and then crashes is not "available" until it
+  # has stayed up this long, so a rollout does not report a crash loop as done.
+  minReadySeconds: 5
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: receptord
+        app.kubernetes.io/part-of: autonoma
+    spec:
+      serviceAccountName: receptord
+      # The pod informer (--kube=auto) needs the service account token.
+      automountServiceAccountToken: true
+      # The sensors attach to the kernel, not to a network or PID namespace, so
+      # the pod needs neither of the host's.
+      hostNetwork: false
+      hostPID: false
+      priorityClassName: system-node-critical
+      # Run on every node, tainted or not.
+      tolerations:
+        - operator: Exists
+      # Detaching the programs is the kernel's job once the process dies, so
+      # there is nothing to wait for.
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: receptord
+          image: receptord:dev
+          # The :dev image is loaded into the node (k3d image import), never
+          # pulled from a registry.
+          imagePullPolicy: IfNotPresent
+          args:
+            - --nucleus=nucleusd.autonoma-system.svc:7443
+            # mTLS via kubelet-style CSR auto-rotation (--tls-csr). The
+            # handshake fails unless nucleusd's certificate carries
+            # --tls-server-name, so it must stay equal to the host of --nucleus
+            # above.
+            - --tls-server-name=nucleusd.autonoma-system.svc
+            - --tls-csr
+            # The probes below target the container port "health" (9090).
+            - --health-listen=:9090
+            # SRS NFR-4: the two flow maps together may use at most 128 MiB
+            # (the default, spelled out). See the memory limit below.
+            - --flow-map-mem-budget=134217728
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          # --health-listen defaults to :9090: plain HTTP, GET only, no
+          # telemetry. The kubelet reaches it over the pod IP, and no
+          # NetworkPolicy selects the receptord pods.
+          ports:
+            - name: health
+              containerPort: 9090
+              protocol: TCP
+          # Allows up to 180 s (36 x 5 s) for cloud PVC bind, CA/CSR issuance,
+          # pod-cache sync, BPF load, and the first batch before liveness kicks
+          # in.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 5
+            failureThreshold: 36
+            timeoutSeconds: 2
+          # 200 once the sensors are loaded and a batch has been built; 503
+          # before that and as soon as shutdown begins.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            timeoutSeconds: 2
+          # 200 while the harvest loop completes a tick within
+          # max(3 x flush interval, 5 s). Kubelet delays liveness until
+          # startupProbe passes; 3 failures 10 s apart restart a wedged loop.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            periodSeconds: 10
+            failureThreshold: 3
+            timeoutSeconds: 2
+          # No CPU limit: a CFS quota would throttle the harvest loop exactly
+          # when the node is busy.
+          #
+          # The memory limit covers the Go heap plus the BPF map memory, which
+          # the kernel charges to this pod's memory cgroup. The two
+          # LRU_PERCPU flow maps (FLOW_STATS_0/1) preallocate a 72 B value per
+          # entry per possible CPU:
+          #   2 maps x entries x 72 B x possible CPUs
+          #   = 4,718,592 B (4.5 MiB) per possible CPU at the full 32768
+          #     entries. Unscaled, the maps alone would outgrow 256Mi above
+          #     56 possible CPUs, and with the 96 MiB RSS budget (NFR-4)
+          #     added they would not fit above 35.
+          # --flow-map-mem-budget caps that product (SRS NFR-4): receptord
+          # sizes each map to min(32768, budget / (144 B x possible CPUs))
+          # entries (at least 1024) before loading, so full capacity holds
+          # up to 28 possible CPUs and the maps never exceed 128 MiB up to
+          # 910 possible CPUs (910 x 144 B x 1024 = 127.97 MiB). Beyond that
+          # the 1024-entry floor exceeds the budget (receptord logs a Warn)
+          # and 256Mi is no longer guaranteed. So with the budget enforced,
+          # 256Mi holds up to ~900 possible CPUs:
+          #   96 MiB RSS budget (NFR-4) + 128 MiB flow maps
+          #   + 512 KiB PRECURSOR_EVENTS + headroom for SOCK_CTX (64 B per
+          #   tracked socket) and the maps' per-entry kernel overhead.
+          # Raise the limit together with the budget.
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            # Loading and attaching BPF needs CAP_BPF and CAP_PERFMON, which
+            # the root user receives from the capability set below. Every other
+            # capability is dropped and the container is not privileged.
+            runAsUser: 0
+            privileged: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["BPF", "PERFMON"]
+            # RuntimeDefault should allow bpf(2) for CAP_BPF. If a container
+            # runtime's profile blocks it, receptord fails to load the sensors
+            # with EPERM: switch this to Unconfined and record it in
+            # docs/mvp-e2e-results.md.
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            # The running kernel's BTF, to resolve the struct offsets the
+            # sensors read.
+            - name: kernel-btf
+              mountPath: /sys/kernel/btf
+              readOnly: true
+            # The host's cgroup v2 tree, to map a cgroup id to a pod and to
+            # read each cgroup's resource files. receptord looks for it here.
+            - name: host-cgroup
+              mountPath: /host/sys/fs/cgroup
+              readOnly: true
+      volumes:
+        - name: kernel-btf
+          hostPath:
+            path: /sys/kernel/btf
+            type: Directory
+        - name: host-cgroup
+          hostPath:
+            path: /sys/fs/cgroup
+            type: Directory

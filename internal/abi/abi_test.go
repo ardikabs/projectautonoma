@@ -107,9 +107,9 @@ func layouts() []layout {
 			{"Size", unsafe.Offsetof(fl.Size), 6},
 			{"Present", unsafe.Offsetof(fl.Present), 7},
 		}},
-		// KernelLayout is 28 FieldLoc in a fixed order; the resolver and the
+		// KernelLayout is 29 FieldLoc in a fixed order; the resolver and the
 		// kernel-side readers index it by position, so every slot is pinned.
-		{"KernelLayout", unsafe.Sizeof(kl), 224, binary.Size(kl), []field{
+		{"KernelLayout", unsafe.Sizeof(kl), 232, binary.Size(kl), []field{
 			{"SkFamily", unsafe.Offsetof(kl.SkFamily), 0 * 8},
 			{"SkState", unsafe.Offsetof(kl.SkState), 1 * 8},
 			{"SkNum", unsafe.Offsetof(kl.SkNum), 2 * 8},
@@ -138,9 +138,12 @@ func layouts() []layout {
 			{"SkbNetworkHeader", unsafe.Offsetof(kl.SkbNetworkHeader), 25 * 8},
 			{"SkbTransportHeader", unsafe.Offsetof(kl.SkbTransportHeader), 26 * 8},
 			{"SkbSk", unsafe.Offsetof(kl.SkbSk), 27 * 8},
+			{"SkbProtocol", unsafe.Offsetof(kl.SkbProtocol), 28 * 8},
 		}},
-		{"ReceptorConfig", unsafe.Sizeof(rcfg), 224, binary.Size(rcfg), []field{
+		{"ReceptorConfig", unsafe.Sizeof(rcfg), 240, binary.Size(rcfg), []field{
 			{"Layout", unsafe.Offsetof(rcfg.Layout), 0},
+			{"RatelimitRatePerSec", unsafe.Offsetof(rcfg.RatelimitRatePerSec), 232},
+			{"RatelimitBurst", unsafe.Offsetof(rcfg.RatelimitBurst), 236},
 		}},
 		{"GateObservation", unsafe.Sizeof(g), 64, binary.Size(g), []field{
 			{"CgroupID", unsafe.Offsetof(g.CgroupID), 0},
@@ -187,6 +190,7 @@ func TestSignalAndDirectionConstants(t *testing.T) {
 		name      string
 		got, want int
 	}{
+		{"DirectionUnspecified", DirectionUnspecified, 0},
 		{"DirectionIngress", DirectionIngress, 1},
 		{"DirectionEgress", DirectionEgress, 2},
 		{"SignalZeroWinLocal", SignalZeroWinLocal, 1},
@@ -194,6 +198,13 @@ func TestSignalAndDirectionConstants(t *testing.T) {
 		{"SignalSkbDrop", SignalSkbDrop, 3},
 		{"SignalListenOverflow", SignalListenOverflow, 4},
 		{"SignalConnectFailure", SignalConnectFailure, 5},
+		{"ListenOverflowAcceptQueue", ListenOverflowAcceptQueue, 1},
+		{"ListenOverflowSynQueue", ListenOverflowSynQueue, 2},
+		{"SockCtxAttemptRecorded", SockCtxAttemptRecorded, 1},
+		{"SockCtxZWLocalActive", SockCtxZWLocalActive, 2},
+		{"SockCtxZWRemoteActive", SockCtxZWRemoteActive, 4},
+		{"SockCtxDirectionSet", SockCtxDirectionSet, 8},
+		{"SockCtxInConnect", SockCtxInConnect, 16},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s = %d, want %d", c.name, c.got, c.want)

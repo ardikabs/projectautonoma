@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["receptord-ebpf"]
+members = ["receptord-ebpf", "receptord-logic"]
 
 [profile.release]
 opt-level = 3

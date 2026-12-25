@@ -1,0 +1,21 @@
+# k3d/MVP only: the HTTP API on 8080 (read-only, plaintext, unauthenticated) and
+# a fixed 256Mi memory limit. Do not apply to shared clusters.
+#
+# receptord (node agent DaemonSet) and nucleusd (control plane) for the MVP,
+# with gRPC over mTLS via kubelet-style certificates.k8s.io/v1 CSR
+# auto-rotation (nucleusd --tls-auto, receptord --tls-csr). Apply it through
+# deploy/k8s (this directory's parent) or build on it from an overlay;
+# deploy/k8s/kustomization.yaml says why.
+#
+# certgen.yaml is kept in this directory only for optional static-Secret
+# deployments and is superseded by CSR auto-rotation.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: autonoma-system
+
+resources:
+  - namespace.yaml
+  - nucleusd.yaml
+  - receptord.yaml
+  - networkpolicy.yaml

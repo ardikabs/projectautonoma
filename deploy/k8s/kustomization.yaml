@@ -1,0 +1,22 @@
+# k3d/MVP only: the HTTP API on 8080 (read-only, plaintext, unauthenticated) and
+# a fixed 256Mi memory limit. Do not apply to shared clusters.
+#
+# The default deploy of receptord (node agent DaemonSet) and nucleusd (control
+# plane) for the MVP: gRPC over mTLS with kubelet-style certificates.k8s.io/v1
+# CSR auto-rotation (nucleusd --tls-auto, receptord --tls-csr):
+#
+#   kubectl --context k3d-autonoma-e2e apply -k deploy/k8s
+#
+# The images are the local :dev builds (make images). Load them into the
+# cluster first, for k3d:
+#   k3d image import receptord:dev nucleusd:dev -c <name>.
+#
+# The manifests are in base/ and not here because kustomize does not let an
+# overlay reference a directory that contains it: overlays/insecure (plaintext
+# gRPC, dev only) has to build on base/, a sibling, and this file is only the
+# entry point that keeps `apply -k deploy/k8s` working.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - base

@@ -71,6 +71,7 @@ var fieldRefs = [...]fieldRef{
 	{"sk_buff", "network_header", func(l *abi.KernelLayout) *abi.FieldLoc { return &l.SkbNetworkHeader }},
 	{"sk_buff", "transport_header", func(l *abi.KernelLayout) *abi.FieldLoc { return &l.SkbTransportHeader }},
 	{"sk_buff", "sk", func(l *abi.KernelLayout) *abi.FieldLoc { return &l.SkbSk }},
+	{"sk_buff", "protocol", func(l *abi.KernelLayout) *abi.FieldLoc { return &l.SkbProtocol }},
 }
 
 // Resolve resolves every field of abi.KernelLayout against spec, normally

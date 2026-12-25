@@ -4,6 +4,7 @@ package bpfload
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -12,10 +13,12 @@ import (
 	"time"
 
 	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/btf"
 	"github.com/cilium/ebpf/link"
 
 	"github.com/ardikabs/projectautonoma/internal/abi"
 	"github.com/ardikabs/projectautonoma/internal/bpfobj"
+	"github.com/ardikabs/projectautonoma/internal/kernlayout"
 )
 
 func requireRoot(t *testing.T) {
@@ -142,6 +145,52 @@ func TestInstantiateLoadsMapsOnlyObject(t *testing.T) {
 			t.Errorf("map %s not created; have %v", name, slices.Sorted(maps.Keys(objs.Collection.Maps)))
 		}
 	}
+	if objs.SkbDropReasonActive {
+		t.Error("SkbDropReasonActive = true when DropReasons was empty")
+	}
+	if objs.Collection.Programs[SkbDropProgram] != nil {
+		t.Errorf("program %s loaded when DropReasons was empty", SkbDropProgram)
+	}
+}
+
+func TestInstantiatePopulatesDropReasonFilter(t *testing.T) {
+	requireRoot(t)
+	kspec, err := btf.LoadKernelSpec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !kernlayout.ProbeKfreeSkbReason(kspec) {
+		t.Skip("kernel kfree_skb tracepoint lacks reason argument (< 5.17)")
+	}
+	spec := parse(t, bpfobj.Receptord())
+
+	codes := []uint32{3, 5, 16}
+	objs, err := InstantiateWith(spec, abi.ReceptorConfig{}, Options{
+		OptionalPrefixes: []string{"udp_", "tcp_v4_", "tcp_v6_", "tcp_sendmsg", "tcp_conn_"},
+		DropReasons:      codes,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer objs.Close()
+
+	if !objs.SkbDropReasonActive {
+		t.Error("SkbDropReasonActive = false, want true")
+	}
+	if objs.Collection.Programs[SkbDropProgram] == nil {
+		t.Fatalf("program %s not loaded", SkbDropProgram)
+	}
+	m := objs.Collection.Maps[dropReasonFilterMap]
+	for _, code := range codes {
+		var val uint8
+		if err := m.Lookup(code, &val); err != nil || val != 1 {
+			t.Errorf("DROP_REASON_FILTER[%d] = (%d, %v), want (1, nil)", code, val, err)
+		}
+	}
+	var benign uint8
+	if err := m.Lookup(uint32(1), &benign); !errors.Is(err, ebpf.ErrKeyNotExist) {
+		t.Errorf("DROP_REASON_FILTER[1] lookup err = %v, want ErrKeyNotExist", err)
+	}
 }
 
 func TestInstantiateRollsBackOnBadAttachTarget(t *testing.T) {
@@ -172,15 +221,15 @@ func TestInstantiateRollsBackOnAttachFailure(t *testing.T) {
 	last := names[len(names)-1]
 
 	var attached int
-	orig := attachTracing
-	attachTracing = func(opts link.TracingOptions) (link.Link, error) {
+	orig := attachFunc
+	attachFunc = func(name string, opts link.TracingOptions) (link.Link, error) {
 		if attached == len(names)-1 {
 			return nil, errors.New("injected attach failure")
 		}
 		attached++
-		return orig(opts)
+		return orig(name, opts)
 	}
-	t.Cleanup(func() { attachTracing = orig })
+	t.Cleanup(func() { attachFunc = orig })
 
 	objs, err := Instantiate(spec, abi.ReceptorConfig{})
 	if err == nil {
@@ -192,6 +241,104 @@ func TestInstantiateRollsBackOnAttachFailure(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), last) {
 		t.Errorf("error %q does not name program %s", err, last)
+	}
+	requireNoGatePrograms(t)
+}
+
+// failAttach makes attachFunc fail for the named program with err and attach
+// every other program for real.
+func failAttach(t *testing.T, name string, err error) {
+	t.Helper()
+	orig := attachFunc
+	attachFunc = func(n string, opts link.TracingOptions) (link.Link, error) {
+		if n == name {
+			return nil, err
+		}
+		return orig(n, opts)
+	}
+	t.Cleanup(func() { attachFunc = orig })
+}
+
+// An optional program whose attach is unsupported is dropped and reported; the
+// rest stay attached.
+func TestInstantiateSkipsUnsupportedOptional(t *testing.T) {
+	requireRoot(t)
+	requireNoGatePrograms(t)
+	spec := parse(t, bpfobj.Gate())
+	const skipped = "gate_udp_sendmsg"
+	failAttach(t, skipped, fmt.Errorf("create raw tracepoint: %w", ebpf.ErrNotSupported))
+
+	objs, err := InstantiateWith(spec, abi.ReceptorConfig{}, Options{OptionalPrefixes: []string{"gate_udp_"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer objs.Close()
+
+	if want := []string{skipped}; !slices.Equal(objs.Skipped, want) {
+		t.Errorf("Skipped = %v, want %v", objs.Skipped, want)
+	}
+	if got, want := len(objs.Links), len(spec.Programs)-1; got != want {
+		t.Errorf("%d links, want %d (every program but %s)", got, want, skipped)
+	}
+	if objs.Collection.Programs[skipped] != nil {
+		t.Errorf("skipped program %s is still in the collection", skipped)
+	}
+	for _, name := range []string{"gate_set_state", "gate_tcp_sendmsg"} {
+		if objs.Collection.Programs[name] == nil {
+			t.Errorf("program %s missing from the collection", name)
+		}
+	}
+	if left := gatePrograms(t); len(left) != len(spec.Programs)-1 {
+		t.Errorf("kernel lists gate programs %v while loaded, want %d", left, len(spec.Programs)-1)
+	}
+
+	if err := objs.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	requireNoGatePrograms(t)
+}
+
+// The same failure without the optional prefix is fatal and rolls back.
+func TestInstantiateUnsupportedRequiredRollsBack(t *testing.T) {
+	requireRoot(t)
+	requireNoGatePrograms(t)
+	spec := parse(t, bpfobj.Gate())
+	const name = "gate_udp_sendmsg"
+	failAttach(t, name, fmt.Errorf("create raw tracepoint: %w", ebpf.ErrNotSupported))
+
+	objs, err := InstantiateWith(spec, abi.ReceptorConfig{}, Options{OptionalPrefixes: []string{"gate_other_"}})
+	if err == nil {
+		objs.Close()
+		t.Fatal("InstantiateWith succeeded though a required program failed to attach")
+	}
+	if !strings.Contains(err.Error(), name) {
+		t.Errorf("error %q does not name program %s", err, name)
+	}
+	if !strings.Contains(err.Error(), "requires Linux >= 5.15 on x86_64 or >= 6.4 on arm64") {
+		t.Errorf("error %q does not mention the kernel version floor", err)
+	}
+	if !errors.Is(err, ebpf.ErrNotSupported) {
+		t.Errorf("error %q lost its cause", err)
+	}
+	requireNoGatePrograms(t)
+}
+
+// Only unsupported failures are forgiven: any other failure of an optional
+// program still rolls everything back.
+func TestInstantiateOptionalOtherFailureRollsBack(t *testing.T) {
+	requireRoot(t)
+	requireNoGatePrograms(t)
+	spec := parse(t, bpfobj.Gate())
+	const name = "gate_udp_sendmsg"
+	failAttach(t, name, errors.New("injected attach failure"))
+
+	objs, err := InstantiateWith(spec, abi.ReceptorConfig{}, Options{OptionalPrefixes: []string{"gate_udp_"}})
+	if err == nil {
+		objs.Close()
+		t.Fatal("InstantiateWith skipped an optional program over a failure that is not unsupported")
+	}
+	if !strings.Contains(err.Error(), name) {
+		t.Errorf("error %q does not name program %s", err, name)
 	}
 	requireNoGatePrograms(t)
 }

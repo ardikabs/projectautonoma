@@ -9,8 +9,9 @@ package abi
 
 // Flow direction as stored in FlowKey.Direction and PrecursorEvent.Direction.
 const (
-	DirectionIngress = 1
-	DirectionEgress  = 2
+	DirectionUnspecified = 0
+	DirectionIngress     = 1
+	DirectionEgress      = 2
 )
 
 // PrecursorEvent.SignalKind values.
@@ -20,6 +21,33 @@ const (
 	SignalSkbDrop        = 3
 	SignalListenOverflow = 4
 	SignalConnectFailure = 5
+)
+
+// PrecursorEvent.ReasonCode values for SignalListenOverflow (SRS FR-2.2).
+const (
+	ListenOverflowAcceptQueue = 1
+	ListenOverflowSynQueue    = 2
+)
+
+// SockCtx.Flags bits.
+const (
+	// SockCtxAttemptRecorded: the socket's connect() attempt was counted at
+	// CLOSE -> SYN_SENT.
+	SockCtxAttemptRecorded = 1
+	// SockCtxZWLocalActive: a SignalZeroWinLocal edge was emitted and has not
+	// re-armed yet.
+	SockCtxZWLocalActive = 2
+	// SockCtxZWRemoteActive: a SignalZeroWinRemote edge was emitted and has
+	// not re-armed yet.
+	SockCtxZWRemoteActive = 4
+	// SockCtxDirectionSet: Key (and with it the direction) and the counter
+	// snapshots are set. A SockCtx the kernel just created is all zero, so
+	// this bit tells a new entry from an initialised one.
+	SockCtxDirectionSet = 8
+	// SockCtxInConnect: tcp_v4_connect or tcp_v6_connect is currently
+	// executing on this socket; on_close defers synchronous connect failure
+	// handling to fexit.
+	SockCtxInConnect = 16
 )
 
 // FlowKey identifies a flow within an epoch map. 32 bytes.
@@ -58,7 +86,7 @@ type SockCtx struct {
 	LastBytesReceived uint64  // 40..48: TCP snapshot, rx_bytes delta
 	LastSegsOut       uint32  // 48..52: TCP snapshot, tx_packets delta
 	LastSegsIn        uint32  // 52..56: TCP snapshot, rx_packets delta
-	Flags             uint32  // 56..60: bit0 ATTEMPT_RECORDED, bit1 ZW_LOCAL_ACTIVE, bit2 ZW_REMOTE_ACTIVE
+	Flags             uint32  // 56..60: SockCtx* bits
 	Pad               uint32  // 60..64
 }
 

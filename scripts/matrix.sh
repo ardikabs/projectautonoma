@@ -2,9 +2,9 @@
 # Phase-0 kernel matrix (docs/SRS.md §5.4).
 #
 # Cross-compiles the privileged test binaries of internal/gate,
-# internal/bpfload and internal/kernlayout for amd64 and arm64 in the dev
-# container, runs each one as root on every kernel below, and prints one row
-# per (kernel, arch, test) with PASS or FAIL.
+# internal/bpfload, internal/kernlayout, internal/sensors, internal/harvest
+# and internal/agent for amd64 and arm64 in the dev container, runs each one as root on every kernel below, and
+# prints one row per (kernel, arch, test) with PASS or FAIL.
 #
 # Required rows, whose failures fail the run (what `make matrix` runs):
 #
@@ -20,9 +20,13 @@
 #   ubuntu-2204-arm64    Lima, deploy/matrix/ubuntu-2204-arm64.yaml (5.15)
 #
 # The two arm64 rows are expected to FAIL the trampoline (fentry/fexit) tests:
-# gate.TestGateFieldReads, bpfload.TestInstantiateAndCloseLeavesNoPrograms and
-# bpfload.TestInstantiateRollsBackOnAttachFailure. arm64 kernels below 6.4 lack
-# ftrace direct calls. They stay informational, not required, until the SRS
+# gate.TestGateFieldReads, bpfload.TestInstantiateAndCloseLeavesNoPrograms,
+# bpfload.TestInstantiateRollsBackOnAttachFailure, sensors.TestUDPSensors (it
+# needs the fentry `udp_` group) and agent.TestAgentEndToEndLocal/AllSensors
+# (it expects every sensor loaded). arm64 kernels below 6.4 lack ftrace
+# direct calls. sensors.TestTCPSensors and the harvest tests are expected to
+# PASS there: their fixtures load the `udp_` group as optional, the way
+# receptord does, and the TCP sensors are tp_btf. They stay informational, not required, until the SRS
 # decides the arm64 kernel floor (docs/phase0-gate.md, "Proposed SRS
 # amendments"). All five kernels in one run:
 #
@@ -47,7 +51,7 @@ docker=${DOCKER:-docker}
 image=${IMAGE:-receptord-dev:latest}
 vms=${MATRIX_VMS-ubuntu-2204-x86_64 debian-12-x86_64}
 info_vms=${MATRIX_INFO_VMS-}
-pkgs="gate bpfload kernlayout"
+pkgs="gate bpfload kernlayout sensors harvest agent"
 
 # Under the worktree (and so under $HOME) because Colima shares only $HOME
 # with its VM, and both the build and the colima row run there.

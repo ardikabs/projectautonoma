@@ -117,6 +117,7 @@ var forbiddenHelperCases = []struct {
 }{
 	{asm.FnOverrideReturn, 58, "bpf_override_return"},
 	{asm.FnSendSignal, 109, "bpf_send_signal"},
+	{asm.FnSendSignalThread, 117, "bpf_send_signal_thread"},
 	{asm.FnProbeWriteUser, 36, "bpf_probe_write_user"},
 	{asm.FnSetsockopt, 49, "bpf_setsockopt"},
 	{asm.FnSockOpsCbFlagsSet, 59, "bpf_sock_ops_cb_flags_set"},

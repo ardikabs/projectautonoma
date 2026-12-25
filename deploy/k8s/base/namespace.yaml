@@ -1,0 +1,13 @@
+# k3d/MVP only: the HTTP API on 8080 (read-only, plaintext, unauthenticated,
+# covering the whole cluster) and a fixed 256Mi memory limit. Do not apply to
+# shared clusters.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: autonoma-system
+  labels:
+    app.kubernetes.io/part-of: autonoma
+    # receptord runs as UID 0 with CAP_BPF and CAP_PERFMON and mounts hostPath
+    # volumes, which the baseline and restricted Pod Security levels reject.
+    # Clusters that enforce Pod Security need this namespace at privileged.
+    pod-security.kubernetes.io/enforce: privileged

@@ -24,7 +24,7 @@
 
 use core::mem::size_of;
 
-use aya_ebpf::helpers::bpf_probe_read_kernel;
+use aya_ebpf::helpers::{bpf_probe_read_kernel, generated};
 
 use crate::layout::FieldLoc;
 
@@ -33,10 +33,38 @@ pub const ENOENT: i64 = -2;
 /// Negative errno: the location does not match the reader used on it.
 pub const EINVAL: i64 = -22;
 
+/// Reads a `T` at `base + loc.offset` directly into `dst`; `loc` must be
+/// present, not a bitfield, and `size_of::<T>()` bytes wide. Avoids an
+/// intermediate `Result<T, i64>` copy on the 512-byte BPF stack for large
+/// members (such as `[u8; 16]`, `[u8; 24]`, `[u8; 40]`).
+#[inline(always)]
+pub fn read_into<T>(base: *const u8, loc: FieldLoc, dst: &mut T) -> Result<(), i64> {
+    if loc.present == 0 {
+        return Err(ENOENT);
+    }
+    if loc.bit_size != 0 || usize::from(loc.size) != size_of::<T>() {
+        return Err(EINVAL);
+    }
+    // SAFETY: `dst` is valid and writable for `size_of::<T>()` bytes; the
+    // helper validates `src` and returns a negative errno on fault.
+    let ret = unsafe {
+        generated::bpf_probe_read_kernel(
+            core::ptr::from_mut(dst).cast(),
+            size_of::<T>() as u32,
+            base.wrapping_add(loc.offset as usize).cast(),
+        )
+    };
+    if ret < 0 {
+        Err(ret)
+    } else {
+        Ok(())
+    }
+}
+
 /// Reads a `T` at `base + loc.offset`; `loc` must be present, not a bitfield,
 /// and `size_of::<T>()` bytes wide.
 #[inline(always)]
-fn read_exact<T>(base: *const u8, loc: &FieldLoc) -> Result<T, i64> {
+fn read_exact<T>(base: *const u8, loc: FieldLoc) -> Result<T, i64> {
     if loc.present == 0 {
         return Err(ENOENT);
     }
@@ -52,25 +80,25 @@ fn read_exact<T>(base: *const u8, loc: &FieldLoc) -> Result<T, i64> {
 
 /// Reads a 1-byte member.
 #[inline(always)]
-pub fn read_u8(base: *const u8, loc: &FieldLoc) -> Result<u8, i64> {
+pub fn read_u8(base: *const u8, loc: FieldLoc) -> Result<u8, i64> {
     read_exact(base, loc)
 }
 
 /// Reads a 2-byte member.
 #[inline(always)]
-pub fn read_u16(base: *const u8, loc: &FieldLoc) -> Result<u16, i64> {
+pub fn read_u16(base: *const u8, loc: FieldLoc) -> Result<u16, i64> {
     read_exact(base, loc)
 }
 
 /// Reads a 4-byte member.
 #[inline(always)]
-pub fn read_u32(base: *const u8, loc: &FieldLoc) -> Result<u32, i64> {
+pub fn read_u32(base: *const u8, loc: FieldLoc) -> Result<u32, i64> {
     read_exact(base, loc)
 }
 
 /// Reads an 8-byte member.
 #[inline(always)]
-pub fn read_u64(base: *const u8, loc: &FieldLoc) -> Result<u64, i64> {
+pub fn read_u64(base: *const u8, loc: FieldLoc) -> Result<u64, i64> {
     read_exact(base, loc)
 }
 
@@ -78,13 +106,20 @@ pub fn read_u64(base: *const u8, loc: &FieldLoc) -> Result<u64, i64> {
 /// the `base` of the next read; a null pointer is returned as is, and reading
 /// through it fails in the helper.
 #[inline(always)]
-pub fn read_ptr(base: *const u8, loc: &FieldLoc) -> Result<*const u8, i64> {
+pub fn read_ptr(base: *const u8, loc: FieldLoc) -> Result<*const u8, i64> {
+    read_exact(base, loc)
+}
+
+/// Reads `N` bytes at a fixed position, such as a socket address or the start
+/// of a packet header, for the parsers of `receptord_logic`.
+#[inline(always)]
+pub fn read_array<const N: usize>(base: *const u8, loc: FieldLoc) -> Result<[u8; N], i64> {
     read_exact(base, loc)
 }
 
 /// Reads a 16-byte member, such as `struct in6_addr`.
 #[inline(always)]
-pub fn read_bytes16(base: *const u8, loc: &FieldLoc) -> Result<[u8; 16], i64> {
+pub fn read_bytes16(base: *const u8, loc: FieldLoc) -> Result<[u8; 16], i64> {
     read_exact(base, loc)
 }
 
@@ -96,7 +131,7 @@ pub fn read_bytes16(base: *const u8, loc: &FieldLoc) -> Result<[u8; 16], i64> {
 /// as `sk_userlocks`, which is a 4-bit bitfield on some kernels and a `u8` on
 /// others, needs only this reader.
 #[inline(always)]
-pub fn read_bits(base: *const u8, loc: &FieldLoc) -> Result<u8, i64> {
+pub fn read_bits(base: *const u8, loc: FieldLoc) -> Result<u8, i64> {
     if loc.present == 0 {
         return Err(ENOENT);
     }

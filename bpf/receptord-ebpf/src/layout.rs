@@ -33,7 +33,7 @@ assert_layout!(FieldLoc, size = 8, {
     present = 7,
 });
 
-/// 28 `FieldLoc` values in a fixed order, grouped by root type. The kernel
+/// 29 `FieldLoc` values in a fixed order, grouped by root type. The kernel
 /// side indexes it by field, so the order is part of the ABI.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -73,9 +73,10 @@ pub struct KernelLayout {
     pub skb_network_header: FieldLoc,   // network_header
     pub skb_transport_header: FieldLoc, // transport_header
     pub skb_sk: FieldLoc,               // sk
+    pub skb_protocol: FieldLoc,         // protocol
 }
 
-assert_layout!(KernelLayout, size = 224, {
+assert_layout!(KernelLayout, size = 232, {
     sk_family = 0,
     sk_state = 8,
     sk_num = 16,
@@ -104,16 +105,23 @@ assert_layout!(KernelLayout, size = 224, {
     skb_network_header = 200,
     skb_transport_header = 208,
     skb_sk = 216,
+    skb_protocol = 224,
 });
 
 /// The `.rodata` global `RECEPTOR_CONFIG`, rewritten by userspace before load.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct ReceptorConfig {
-    pub layout: KernelLayout, // 0..224
+    pub layout: KernelLayout,        // 0..232
+    pub ratelimit_rate_per_sec: u32, // 232..236 : 0 = default (2000/s/CPU), u32::MAX = disabled
+    pub ratelimit_burst: u32,        // 236..240 : 0 = default (256)
 }
 
-assert_layout!(ReceptorConfig, size = 224, { layout = 0 });
+assert_layout!(ReceptorConfig, size = 240, {
+    layout = 0,
+    ratelimit_rate_per_sec = 232,
+    ratelimit_burst = 236,
+});
 
 /// What a gate program records about the socket it ran on. Used only by
 /// objects built with the `gate` feature.

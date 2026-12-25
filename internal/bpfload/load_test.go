@@ -3,9 +3,14 @@ package bpfload
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/cilium/ebpf"
+	"github.com/cilium/ebpf/asm"
 	"golang.org/x/sys/unix"
 
 	"github.com/ardikabs/projectautonoma/internal/abi"
@@ -68,6 +73,8 @@ func TestInjectConfigWritesRodataVariable(t *testing.T) {
 		var cfg abi.ReceptorConfig
 		cfg.Layout.SkDport = abi.FieldLoc{Offset: 12, Size: 2, Present: 1}
 		cfg.Layout.SkbSk = abi.FieldLoc{Offset: 24, Size: 8, Present: 1}
+		cfg.RatelimitRatePerSec = 1500
+		cfg.RatelimitBurst = 128
 		if err := injectConfig(spec, cfg); err != nil {
 			t.Fatalf("%s: injectConfig: %v", name, err)
 		}
@@ -79,5 +86,101 @@ func TestInjectConfigWritesRodataVariable(t *testing.T) {
 		if got != cfg {
 			t.Errorf("%s: read back %+v, want %+v", name, got, cfg)
 		}
+	}
+}
+
+// InstantiateWith re-runs the ParseSpec checks on the spec it is handed, so a
+// spec edited after ParseSpec cannot reach the kernel. No privileges are
+// needed: the checks must reject before any kernel call, so the error is the
+// check's, not a permission failure from loading.
+func TestInstantiateRevalidates(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*ebpf.CollectionSpec)
+		want   string
+	}{
+		{
+			name: "forbidden helper",
+			mutate: func(spec *ebpf.CollectionSpec) {
+				name := slices.Sorted(maps.Keys(spec.Programs))[0]
+				prog := spec.Programs[name]
+				prog.Instructions = append(slices.Clone(prog.Instructions), asm.FnOverrideReturn.Call())
+			},
+			want: "bpf_override_return",
+		},
+		{
+			name: "map size drift",
+			mutate: func(spec *ebpf.CollectionSpec) {
+				spec.Maps["FLOW_EPOCH"].ValueSize++
+			},
+			want: "FLOW_EPOCH",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec, err := ParseSpec(bpfobj.Gate())
+			if err != nil {
+				t.Fatal(err)
+			}
+			tt.mutate(spec)
+
+			for name, inst := range map[string]func() (*Objects, error){
+				"Instantiate":     func() (*Objects, error) { return Instantiate(spec, abi.ReceptorConfig{}) },
+				"InstantiateWith": func() (*Objects, error) { return InstantiateWith(spec, abi.ReceptorConfig{}, Options{}) },
+			} {
+				objs, err := inst()
+				if err == nil {
+					objs.Close()
+					t.Fatalf("%s accepted a spec edited after ParseSpec", name)
+				}
+				if !strings.Contains(err.Error(), tt.want) {
+					t.Errorf("%s: error %q does not name %q", name, err, tt.want)
+				}
+				if errors.Is(err, ErrMissingCaps) {
+					t.Errorf("%s: error %q came from the kernel, not from the checks", name, err)
+				}
+			}
+		})
+	}
+}
+
+func TestIsUnsupported(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"ebpf.ErrNotSupported", ebpf.ErrNotSupported, true},
+		{"wrapped ErrNotSupported", fmt.Errorf("create raw tracepoint: %w", ebpf.ErrNotSupported), true},
+		{"EOPNOTSUPP", unix.EOPNOTSUPP, true},
+		{"wrapped EOPNOTSUPP", fmt.Errorf("attach: %w", unix.EOPNOTSUPP), true},
+		{"kernel ENOTSUPP (524)", fmt.Errorf("attach: %w", syscall.Errno(524)), true},
+		{"EPERM", unix.EPERM, false},
+		{"EINVAL", fmt.Errorf("attach: %w", unix.EINVAL), false},
+		{"plain error", errors.New("boom"), false},
+		{"nil", nil, false},
+	}
+	for _, tt := range tests {
+		if got := isUnsupported(tt.err); got != tt.want {
+			t.Errorf("%s: isUnsupported(%v) = %v, want %v", tt.name, tt.err, got, tt.want)
+		}
+	}
+}
+
+func TestOptional(t *testing.T) {
+	opts := Options{OptionalPrefixes: []string{"udp_", ""}}
+	for name, want := range map[string]bool{
+		"udp_sendmsg":   true,
+		"udp_":          true,
+		"tcp_set_state": false,
+		"xudp_sendmsg":  false,
+		"":              false,
+	} {
+		if got := opts.optional(name); got != want {
+			t.Errorf("optional(%q) = %v, want %v", name, got, want)
+		}
+	}
+	if (Options{}).optional("udp_sendmsg") {
+		t.Error("zero Options marks a program optional")
 	}
 }

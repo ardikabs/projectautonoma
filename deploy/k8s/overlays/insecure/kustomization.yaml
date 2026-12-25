@@ -1,0 +1,71 @@
+# !!! INSECURE: DEV AND k3d ONLY. NEVER APPLY THIS TO A SHARED CLUSTER. !!!
+#
+# This overlay turns mTLS off. nucleusd serves its gRPC ingest (7443) in
+# plaintext and accepts it from anything that can reach the port, and receptord
+# streams in plaintext. The NetworkPolicy still limits who can reach 7443 to the
+# receptord pods, but a pod with those labels is then trusted without any proof.
+# Both binaries log a Warn at start-up when they run this way.
+#
+# It exists for clusters where nobody has made certificates yet and for
+# comparing against the mTLS deploy:
+#
+#   kubectl --context k3d-autonoma-e2e apply -k deploy/k8s/overlays/insecure
+#
+# or E2E_INSECURE=1 make e2e. The default deploy (deploy/k8s) is mTLS via
+# kubelet-style CSR auto-rotation (nucleusd --tls-auto, receptord --tls-csr);
+# this overlay switches both workloads to --insecure and needs no Secrets or
+# CSRs.
+#
+# What it changes, nothing else: nucleusd's --tls-auto becomes --insecure, and
+# receptord's --tls-csr and --tls-server-name become --insecure. The args are a
+# copy of the base's: an arg added to the base has to be added here, and
+# cmd/nucleusd and cmd/receptord TestDeployManifestArgsAreAccepted fail when the
+# two drift.
+#
+# Switching a running cluster back and forth with kubectl apply works, but
+# nucleusd and receptord restart on each switch (their pod templates change).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+patches:
+  - target:
+      kind: StatefulSet
+      name: nucleusd
+    patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: nucleusd
+      spec:
+        template:
+          spec:
+            containers:
+              - name: nucleusd
+                # A list of plain strings has no merge key: this replaces it.
+                args:
+                  - --grpc-listen=:7443
+                  - --http-listen=:8080
+                  - --flush-interval=500ms
+                  - --data-dir=/var/lib/nucleusd
+                  - --insecure
+  - target:
+      kind: DaemonSet
+      name: receptord
+    patch: |-
+      apiVersion: apps/v1
+      kind: DaemonSet
+      metadata:
+        name: receptord
+      spec:
+        template:
+          spec:
+            containers:
+              - name: receptord
+                args:
+                  - --nucleus=nucleusd.autonoma-system.svc:7443
+                  - --insecure
+                  - --health-listen=:9090
+                  - --flow-map-mem-budget=134217728

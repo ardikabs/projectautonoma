@@ -36,8 +36,9 @@ const (
 )
 
 // sockBindportLock is SOCK_BINDPORT_LOCK in sk_userlocks: set when the
-// socket was bound to an explicit local port.
-const sockBindportLock = 4
+// socket was bound to an explicit local port (include/net/sock.h:
+// SOCK_BINDADDR_LOCK = 4, SOCK_BINDPORT_LOCK = 8).
+const sockBindportLock = 8
 
 const afInet = 2
 

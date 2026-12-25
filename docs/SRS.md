@@ -1,6 +1,6 @@
 # Software Requirements Specification (SRS)
 
-## Platform: **Autonoma** — Component: `receptord` (Passive eBPF Data-Plane)
+## Platform: **Autonoma**, Component: `receptord` (Passive eBPF Data-Plane)
 
 * **Platform Name:** **Autonoma** *(inspired by the biological autonomic nervous system: the self-governing network that senses internal or external changes and keeps the entire organism stable without manual intervention)*
 
@@ -8,11 +8,11 @@
 
 * **Control-Plane Daemon (Upstream Peer):** `nucleusd` (Central correlation, anomaly engine, and future homeostasis controller)
 
-* **Version:** `0.1.0` (Milestone 1 — Pure Passive Receptor)
+* **Version:** `0.1.0` (Milestone 1: Pure Passive Receptor)
 
-* **Document Revision:** `r2` — December 25, 2026 (see [Appendix A](#appendix-a-revision-log) for changes from `r1`)
+* **Document Revision:** `r3`, December 25, 2026 (see [Appendix A](#appendix-a-revision-log) for changes from `r2`)
 
-* **Status:** Revised Baseline — pending re-approval
+* **Status:** Revised Baseline (Phase-0 gate amendments applied; pending re-approval)
 
 * **Architecture Stack:** Rust (`aya-ebpf`, `#![no_std]`) in Kernel Space | Go (`cilium/ebpf`) in Userspace | gRPC (`autonoma.v1` `proto3`) Shared Wire Contract
 
@@ -20,13 +20,13 @@
 
 Within the **Autonoma** platform, **`receptord` v0.1** is a privileged, lightweight Linux node daemon deployed as a Kubernetes **DaemonSet** (or bare-metal `systemd` unit) that forms the peripheral **Data Plane** feeding the central **`nucleusd` Control Plane**.
 
-> **Milestone 1 Mission ("Watch, Never React"):** Acting strictly as Autonoma's afferent sensory receptors, `receptord` passively observes, attributes, and streams bidirectional (**IN** and **OUT**) TCP and UDP telemetry, container outbound endpoint inventories, transport-layer anomaly precursors, and co-timestamped cgroup v2 resource metrics to `nucleusd`—with **zero packet mutation, zero socket mutation, zero control-plane enforcement, zero target-process instrumentation, and strictly bounded host overhead.**
+> **Milestone 1 Mission ("Watch, Never React"):** Acting strictly as Autonoma's afferent sensory receptors, `receptord` passively observes, attributes, and streams bidirectional (**IN** and **OUT**) TCP and UDP telemetry, container outbound endpoint inventories, transport-layer anomaly precursors, and co-timestamped cgroup v2 resource metrics to `nucleusd`, with **zero packet mutation, zero socket mutation, zero control-plane enforcement, zero target-process instrumentation, and strictly bounded host overhead.**
 
 The primary engineering deliverables of Milestone 1 are:
 
 1. A rock-solid, zero-interference **Data-Plane sensor (`receptord`)** combining Rust eBPF programs with a Go userspace collector.
 
-2. A **stable, forward-compatible wire interface (`autonoma.v1` gRPC/Protobuf)** shared between `receptord` (Data Plane) and `nucleusd` (Control Plane), designed so Milestone 2 can layer autonomic homeostasis responses—such as on-the-fly container endpoint gating ("stop-and-go" access control)—without breaking schema identity.
+2. A **stable, forward-compatible wire interface (`autonoma.v1` gRPC/Protobuf)** shared between `receptord` (Data Plane) and `nucleusd` (Control Plane), designed so Milestone 2 can layer autonomic homeostasis responses (such as on-the-fly container endpoint gating, "stop-and-go" access control) without breaking schema identity.
 
 ## 2. System Context & Architectural Boundaries
 
@@ -156,9 +156,9 @@ All kernel programs are tracing programs attached through `bpf_link`. `receptord
 
   * `LISTEN_QUEUE_OVERFLOW` (`INGRESS`): Inbound SYN or accept-queue pressure on a container's listening socket, with `reason_code`:
 
-    * `1 = ACCEPT_QUEUE_FULL` — the accept queue is full at `tcp_conn_request` (`sk_ack_backlog > sk_max_ack_backlog`, the SYN is dropped), or `tcp_v4/v6_syn_recv_sock` returned `NULL` with the accept queue full (a completed handshake is dropped).
+    * `1 = ACCEPT_QUEUE_FULL`: the accept queue is full at `tcp_conn_request` (`sk_ack_backlog > sk_max_ack_backlog`, the SYN is dropped), or `tcp_v4/v6_syn_recv_sock` returned `NULL` with the accept queue full (a completed handshake is dropped).
 
-    * `2 = SYN_QUEUE_FULL` — the request queue is at capacity at `tcp_conn_request`. Depending on `tcp_syncookies`, the kernel may answer with a SYN cookie instead of dropping; `nucleusd` interprets accordingly.
+    * `2 = SYN_QUEUE_FULL`: the request queue is at capacity at `tcp_conn_request`. Depending on `tcp_syncookies`, the kernel may answer with a SYN cookie instead of dropping; `nucleusd` interprets accordingly.
 
 * **FR-2.3 (Actionable Kernel Packet Drop Forensics):** On kernels whose `skb/kfree_skb` tracepoint carries a `reason` argument (Linux `>= 5.17`, detected from BTF at startup), `receptord` MUST capture drop events with their `skb_drop_reason` code, filtering out benign codes so only actionable drops (e.g., `SOCKET_RCVBUFF`, `PROTO_MEM`, `TCP_CSUM`, `NETFILTER_DROP`, `QDISC_DROP`) cross into userspace.
 
@@ -208,6 +208,12 @@ All kernel programs are tracing programs attached through `bpf_link`. `receptord
 
 * **FR-4.3 (Local Read-Only Diagnostic Socket):** `receptord` SHOULD provide an optional Unix domain socket (`/run/autonoma/receptord.sock`, disabled or root-0600 by default) exposing health, BPF map utilization, lost-event counters, active features, and live flow dumps to a local `receptorctl` CLI.
 
+* **FR-4.4 (Hook Attachment & Unsupported-Kernel Startup Behavior):** At startup, `tp_btf` sensors (such as `tcp_set_state` and `tcp_probe`) are required, while `fentry`/`fexit` trampoline sensors (such as the `udp_` sensor group) are loaded as optional program groups:
+
+  * When an optional trampoline program fails to attach with `ENOTSUPP` / `EOPNOTSUPP` (for example on `arm64 < 6.4` kernels lacking `CONFIG_DYNAMIC_FTRACE_WITH_DIRECT_CALLS`), `receptord` MUST detach/close the unsupported program, log a startup warning naming each skipped program, and continue running with that sensor group's telemetry/features omitted.
+
+  * When any required hook fails to attach (or an optional hook fails for a reason other than unsupported attach), `receptord` MUST roll back all loaded programs and links and fail fast at startup with a clear error message naming the failing program and the supported kernel floor (`>= 5.15` on `x86_64`, `>= 6.4` on `arm64`; see `NFR-6`).
+
 ### 3.5 Forward Compatibility for Milestone 2 Autonomic "Stop-and-Go" Access Control (`FR-5`)
 
 * **FR-5.1 (Policy-Ready Canonical Tuple):** Internal kernel/userspace ABI structs and Protobuf messages MUST use the canonical workload endpoint identity `(cgroup_id, direction, protocol, remote_ip, remote_port)` as encoded in `FlowKey`, with the zeroing rules of `FR-1.5`.
@@ -229,11 +235,11 @@ Non-interference with production host workloads is the highest-priority engineer
 | **NFR-3** | **Zero-Residue Crash Isolation** | All hooks MUST attach via file-descriptor-backed `bpf_link` objects without pinning links or maps to `bpffs` (unless explicitly configured for hitless upgrades in future versions) and without modifying `netfilter`, `iptables`, `tc` qdiscs, or cgroup program attachments. `kill -9 $(pidof receptord)` MUST immediately detach all kernel programs with zero dropped application packets; `SOCK_CTX` socket storage is released with its map. |
 | **NFR-4** | **Strict Resource Ceilings** | BPF maps are pre-allocated and fixed in size after startup, with one bounded exception: `SOCK_CTX` (`64 B` per tracked socket, freed with the socket). **Flow maps:** effective per-epoch capacity = `min(flow_map_capacity, ⌊flow_map_mem_budget / (2 × 72 B × nCPU)⌋)`, defaults `32,768` entries and `128 MiB` (e.g., full capacity up to 27 CPUs; ≈ 6,900 entries on 128 CPUs). The effective value is reported in `flow_map_capacity`. **Ring buffer:** `PRECURSOR_EVENTS` `512 KiB`. **Userspace:** drains use chunked batch lookup (≤ `256` keys per syscall) so per-CPU value buffers never scale with full map size. Steady-state budget at `50,000` active pps/node: `< 2%` of 1 vCPU core and `< 96 MiB` RSS. Because BPF map memory is charged to `receptord`'s memory cgroup, the DaemonSet memory limit MUST be sized as RSS budget + flow-map budget + ring buffer + `SOCK_CTX` headroom. |
 | **NFR-5** | **Softirq Context Safety** | Hooks such as `tcp_probe`, `tcp_retransmit_skb`, `kfree_skb`, `inet_sock_set_state`, `tcp_conn_request`, and `tcp_v*_syn_recv_sock` can fire in `softirq`, where `bpf_get_current_cgroup_id()` reflects an interrupted thread. Rust eBPF sensors MUST resolve ownership from `struct sock *` (`sk->sk_cgrp_data.cgroup->kn->id`) in all hooks and MUST NOT call `bpf_get_current_cgroup_id()` in v0.1. With no socket (`skb->sk == NULL`), the cgroup ID is `0`. |
-| **NFR-6** | **Kernel & Capability Baseline** | Requires Linux Kernel `>= 5.15` with `CONFIG_DEBUG_INFO_BTF=y` and unified **cgroup v2**. Optional features are probed from BTF at startup and reported in `active_features`: `kfree_skb` drop reasons (`>= 5.17`), `memory.peak` (`>= 5.19`), PSI (`CONFIG_PSI=y`, not disabled at boot). Runs with least-privilege capabilities: `CAP_BPF` and `CAP_PERFMON` only (no cgroup attachment is performed, so `CAP_NET_ADMIN` is not required). |
+| **NFR-6** | **Kernel & Capability Baseline** | Requires Linux Kernel `>= 5.15` on `x86_64` and `>= 6.4` on `arm64`, with `CONFIG_DEBUG_INFO_BTF=y` and unified **cgroup v2**. On `arm64`, `fentry`/`fexit` trampolines on kernel functions require `CONFIG_DYNAMIC_FTRACE_WITH_DIRECT_CALLS`, which Linux added in `6.4` (Phase-0 measurement: `arm64 5.15` and `6.1` fail trampoline attach with `ENOTSUPP`, while `arm64 6.8` passes). On kernels where optional trampoline sensor groups return `ENOTSUPP`, `receptord` degrades gracefully with a startup warning and omits those sensor features while keeping required `tp_btf` sensors active; any unsupported required hook fails fast at startup with a clear error naming the kernel floor (`FR-4.4`). Optional features are probed from BTF at startup and reported in `active_features`: `kfree_skb` drop reasons (`>= 5.17`), `memory.peak` (`>= 5.19`), PSI (`CONFIG_PSI=y`, not disabled at boot). Runs with least-privilege capabilities: `CAP_BPF` and `CAP_PERFMON` only (no cgroup attachment is performed, so `CAP_NET_ADMIN` is not required). |
 
 ## 5. Kernel-to-Userspace Binary ABI Specification (Rust <-> Go)
 
-Because `receptord` compiles Rust kernel code (`aya-ebpf`) into an ELF object (`receptord.bpf.o` with `.BTF` and `.maps` sections) loaded by Go (`cilium/ebpf`), both languages share a strict `#[repr(C)]` binary contract with **zero implicit compiler padding**. Load-time compatibility of this toolchain pairing is gated by `§5.4`.
+Because `receptord` compiles Rust kernel code (`aya-ebpf`) into an ELF object (`receptord.bpf.o` with `.BTF` and `.maps` sections) loaded by Go (`cilium/ebpf`), both languages share a strict `#[repr(C)]` binary contract with **zero implicit compiler padding**. Load-time compatibility of this toolchain pairing and kernel-struct portability are specified in `§5.4`.
 
 ### 5.1 BPF Map Inventory
 
@@ -247,7 +253,7 @@ Because `receptord` compiles Rust kernel code (`aya-ebpf`) into an ELF object (`
 | `DROP_REASON_FILTER` | `BPF_MAP_TYPE_HASH` | `u32` (`4 B`) | `u8` (`1 B`) | `512` entries | Actionable `skb_drop_reason` values resolved from kernel BTF by userspace (`FR-2.3`). |
 | `RECEPTOR_TELEMETRY` | `BPF_MAP_TYPE_PERCPU_ARRAY` | `u32` (`4 B`) | `ReceptorCounters` (`32 B`) | `1` entry | Self-health counters (`ringbuf_dropped`, `skb_events_filtered`, `sock_ctx_misses`, `precursor_ratelimited`). |
 
-Startup configuration (rate-limit parameters and, if required by `§5.4`, kernel struct field offsets) is passed through a `.rodata` global (`RECEPTOR_CONFIG`) rewritten by `cilium/ebpf` before load, so the verifier can prune disabled branches.
+Startup configuration (rate-limit parameters and BTF-resolved kernel struct field offsets per `§5.4`) is passed through a `.rodata` global (`RECEPTOR_CONFIG`) rewritten by `cilium/ebpf` before load, so the verifier can prune disabled branches.
 
 ### 5.2 Shared C-Layout Struct Definitions (`#[repr(C)]`)
 
@@ -344,15 +350,17 @@ Windowed min/max values cannot be derived from cumulative counters, and LRU evic
 
 4. A program that read the old epoch just before the flip may write into `FLOW_STATS_e` after its drain. Such late updates are not lost; they are harvested at the next drain of that map (two windows later). This bounded misattribution is accepted.
 
-### 5.4 Kernel Struct Portability Gate (Rust CO-RE)
+### 5.4 Kernel Struct Portability (Userspace BTF Offset Injection)
 
-`AC-1` requires one binary to load on Linux `5.15`, `6.1`, and `6.6+` without kernel headers. CO-RE field relocation support in the Rust/`aya-ebpf` toolchain, and `cilium/ebpf`'s acceptance of `aya`-produced map and BTF sections, MUST be proven by a **Phase-0 spike before feature work**:
+`AC-1` requires one binary to load without kernel headers across the per-architecture target kernel matrix: `x86_64` (`5.15`, `6.1`, and `6.6+` LTS) and `arm64` (`6.6+` LTS, the first LTS release at or above the `6.4` baseline in `NFR-6`).
 
-1. An `aya-ebpf` object with one map of each type in `§5.1` and one program of each attach type in `§7` loads via `cilium/ebpf` on all three kernels.
+**Adopted read mechanism (userspace BTF offset injection):** Phase-0 measurement (`docs/phase0-gate.md`) established that the Rust/`aya-ebpf` toolchain emits zero CO-RE field relocations (`CoreRelocCount = 0` in both `receptord.bpf.o` and `receptord-gate.bpf.o`), while `cilium/ebpf` cleanly loads `aya-ebpf` map and `.BTF` sections across every tested kernel. Re-scoping to C/libbpf is therefore unnecessary, and **userspace BTF offset injection** is the adopted portability mechanism: Go resolves every required kernel struct field offset and bitfield layout from `/sys/kernel/btf/vmlinux` (`internal/kernlayout`), injects the resolved layout into the `.rodata` global `RECEPTOR_CONFIG` before load, and kernel sensors perform all kernel struct reads via `bpf_probe_read_kernel(base + offset)` (`bpf/receptord-ebpf/src/kread.rs`).
 
-2. Reads of `sock_common`, `tcp_sock`, `sock_cgroup_data`, `kernfs_node`, `msghdr`, and `sk_buff` fields return correct values on all three kernels.
+**Phase-0 gate and verification completion:**
 
-If step 2 cannot be met by native CO-RE relocations, the mandated fallback is **userspace offset injection**: Go resolves the required field offsets from `/sys/kernel/btf/vmlinux` via `cilium/ebpf/btf` and writes them into `RECEPTOR_CONFIG` before load; kernel code reads fields via `bpf_probe_read_kernel(base + offset)`. If step 1 fails, the kernel component MUST be re-scoped (e.g., C with libbpf CO-RE conventions) by an SRS amendment; the Go userspace and wire contract are unaffected.
+1. **Map/program load and attach (step 1):** Verified across `x86_64` (`5.15`, `6.1`) and `arm64` (`6.8`). On `arm64 < 6.4` (`5.15`, `6.1`), ELF loading and `tp_btf` attachment pass while `fentry`/`fexit` trampoline attachment fails with `ENOTSUPP` due to missing `CONFIG_DYNAMIC_FTRACE_WITH_DIRECT_CALLS`, establishing the per-architecture kernel floor (`NFR-6`) and optional-group startup degradation (`FR-4.4`). Remaining matrix gap: no `x86_64 6.6+` LTS kernel and no `arm64 6.4` kernel have been tested yet (the tested `6.6+` row is `arm64 6.8` Ubuntu 24.04 GA, not an upstream LTS kernel).
+
+2. **Field-read verification (step 2):** Reads of `sock_common`, `tcp_sock`, `sock_cgroup_data`, `kernfs_node`, `msghdr`, and `sk_buff` fields use the injected offsets above. The initial Phase-0 gate probe verified 14 of the 28 `KernelLayout` fields; field-read verification for the remaining sensor-specific fields (`sk_protocol`, `sk_err`, `tp_bytes_received`, `tp_segs_in`, `msg_namelen`, `skb_head`, `skb_network_header`, `skb_transport_header`, `sk_v6_daddr`, and the remaining precursor fields `sk_state`, `sk_ack_backlog`, `sk_max_ack_backlog`, `icsk_accept_qlen`, `skb_sk`) is completed through the privileged sensor tests across the kernel matrix (`docs/phase0-gate.md`).
 
 ## 6. Autonoma Shared Wire Contract (`proto/autonoma/v1/telemetry.proto`)
 
@@ -550,7 +558,7 @@ All precursor emissions pass through the `FR-2.5` rate limiter before `RingBuf::
 
 ## 8. Milestone 1 Verification & Acceptance Criteria
 
-1. **AC-1 (ABI & Verifier Clean Load):** `receptord` loads all Rust-compiled eBPF programs via `cilium/ebpf` with zero verifier warnings across Linux `5.15`, `6.1`, and `6.6+` LTS kernels without requiring kernel headers on the target node (CO-RE / BTF, gated by `§5.4`). On `5.15`, `FEATURE_SKB_DROP_REASON` is correctly reported absent and all other features load. The `NFR-1` ELF whitelist check passes in CI.
+1. **AC-1 (ABI & Verifier Clean Load):** `receptord` loads all Rust-compiled eBPF programs via `cilium/ebpf` with zero verifier warnings without requiring kernel headers on the target node (via userspace BTF offset injection, `§5.4`) across the per-architecture kernel matrix: `x86_64` (`5.15`, `6.1`, and `6.6+` LTS) and `arm64` (`6.6+` LTS). Remaining verification gap: no `x86_64 6.6+` LTS kernel and no `arm64 6.4` kernel have been tested yet (the current `6.6+` matrix row is `arm64 6.8`). On `5.15` (`x86_64`), `FEATURE_SKB_DROP_REASON` is correctly reported absent and all other features load. On `arm64 < 6.4`, optional trampoline sensor groups degrade gracefully with a startup warning while required `tp_btf` sensors remain active (`FR-4.4`, `NFR-6`). The `NFR-1` ELF whitelist check passes in CI.
 
 2. **AC-2 (Complete TCP + UDP Outbound Endpoint Discovery):** In an automated integration test where a container executes:
 
@@ -573,7 +581,19 @@ All precursor emissions pass through the `FR-2.5` rate limiter before `RingBuf::
 
 ## Appendix A: Revision Log
 
-### `r2` — December 25, 2026
+### `r3`, December 25, 2026
+
+Applies the five Phase-0 gate amendments from `docs/phase0-gate.md`:
+
+| # | Amendment / Area | Resolution in `r3` |
+| ----- | ----- | ----- |
+| 1 | `NFR-6` kernel baseline on `arm64` | Updated kernel baseline to `>= 5.15` on `x86_64` and `>= 6.4` on `arm64`, explaining that `arm64` `fentry`/`fexit` trampolines require `CONFIG_DYNAMIC_FTRACE_WITH_DIRECT_CALLS` (added in Linux `6.4`; measured: `arm64 5.15` and `6.1` fail with `ENOTSUPP`, `arm64 6.8` passes). |
+| 2 | `AC-1` and `§5.4` verification kernel matrix | Made the target kernel list per-architecture: `x86_64` (`5.15`, `6.1`, `6.6+` LTS) and `arm64` (`6.6+` LTS), explicitly noting the remaining verification gap (no `x86_64 6.6+` LTS or `arm64 6.4` kernel tested yet). |
+| 3 | `NFR-6` / `FR-4` startup behavior on `arm64 < 6.4` | Added `FR-4.4` and updated `NFR-6`: `tp_btf` sensors are required, `fentry`/`fexit` trampoline sensors load as optional groups that degrade gracefully with a startup warning and omitted telemetry on `ENOTSUPP`, and any unsupported required hook fails fast with a clear message naming the kernel floor. |
+| 4 | `§5.4` step 2 field-read completion | Recorded that field-read verification for sensor-specific fields beyond the initial Phase-0 gate probe (`sk_state`, `sk_ack_backlog`, `sk_max_ack_backlog`, `icsk_accept_qlen`, `skb_sk`, and the TCP/UDP sensor fields) is completed through the privileged sensor tests across the kernel matrix. |
+| 5 | `§5.4` adopted kernel-struct read mechanism | Adopted **userspace BTF offset injection** (`internal/kernlayout` -> `.rodata` `RECEPTOR_CONFIG` -> `kread.rs`) based on Phase-0 measurement (`CoreRelocCount = 0` from Rust/`aya-ebpf`), replacing tentative CO-RE hedging in `§5.1`, `§5.4`, and `AC-1`. |
+
+### `r2`, December 25, 2026
 
 | # | Issue in `r1` | Resolution in `r2` |
 | ----- | ----- | ----- |
@@ -594,5 +614,5 @@ All precursor emissions pass through the `FR-2.5` rate limiter before `RingBuf::
 | 15 | Per-CPU flow map memory unbounded by CPU count; userspace drain could exceed RSS | `NFR-4` memory budget formula, effective capacity reporting, chunked drains, memcg sizing note. |
 | 16 | Pod-local `/sys/fs/cgroup` is namespaced | `§2.3` host cgroup hierarchy requirement. |
 | 17 | `sock_ops` needs `bpf_sock_ops_cb_flags_set` (socket mutation), root cgroup attach, and `CAP_NET_ADMIN` | `sock_ops` replaced by `tp_btf` hooks (`inet_sock_set_state`, `tcp_probe`); `SOCK_OPS` and mutating helpers added to the `NFR-1` forbidden list; `CAP_NET_ADMIN` dropped. |
-| — | Drop storms could exhaust the userspace CPU budget | `FR-2.5` per-CPU precursor rate limiting. |
-| — | Double counting through IPv6 → IPv4 delegation | `FR-1.1` v4-mapped de-duplication rule. |
+| - | Drop storms could exhaust the userspace CPU budget | `FR-2.5` per-CPU precursor rate limiting. |
+| - | Double counting through IPv6 → IPv4 delegation | `FR-1.1` v4-mapped de-duplication rule. |

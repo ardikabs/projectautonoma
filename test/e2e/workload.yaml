@@ -1,0 +1,106 @@
+# What the client pod does, and what receptord must report for it
+# (scripts/e2e-k3d.sh asserts all of it):
+#
+#   curl container   TCP to 1.1.1.1:443       EGRESS TCP/443 to 1.1.1.1
+#   nc container     TCP to refuser:5432      EGRESS TCP/5432 to the refuser
+#                                             ClusterIP, connect_failures >= 1
+#                                             and a CONNECT_FAILURE signal
+#   dns container    UDP to cluster DNS :53   EGRESS UDP/53 to the cluster DNS
+#                                             ClusterIP
+#
+# Both pods run forever so they are still there when nucleusd is queried. The
+# three client containers are separate so each one gets its own cgroup: the
+# pod's flows are then attributed to the container that made them.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: e2e
+  labels:
+    app.kubernetes.io/part-of: autonoma-e2e
+---
+# Nothing listens on 5432 here, so every connection to the Service is answered
+# with a TCP reset: a failed connect, seen by the client as ECONNREFUSED.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: refuser
+  namespace: e2e
+  labels:
+    app: refuser
+spec:
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  containers:
+    - name: sleep
+      image: busybox:1.36
+      imagePullPolicy: IfNotPresent
+      command: ["sh", "-c", "while :; do sleep 3600; done"]
+      resources:
+        requests:
+          cpu: 5m
+          memory: 8Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: refuser
+  namespace: e2e
+spec:
+  type: ClusterIP
+  selector:
+    app: refuser
+  ports:
+    - name: pg
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: e2e-client
+  namespace: e2e
+  labels:
+    app: e2e-client
+spec:
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  containers:
+    # A new connection every 5 s. --max-time keeps a blackholed 1.1.1.1 from
+    # stalling the loop.
+    - name: curl
+      image: curlimages/curl:8.11.1
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - while :; do curl -sS -o /dev/null --max-time 10 https://1.1.1.1 || true; sleep 5; done
+      resources:
+        requests:
+          cpu: 5m
+          memory: 16Mi
+    # The Service has an endpoint, so the connection is DNATed to the refuser
+    # pod and reset. The socket's peer stays the Service ClusterIP.
+    - name: nc
+      image: busybox:1.36
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - while :; do echo | nc -w 2 refuser.e2e.svc 5432 || true; sleep 5; done
+      resources:
+        requests:
+          cpu: 5m
+          memory: 8Mi
+    # nslookup sends its queries to the nameserver in /etc/resolv.conf, which
+    # in a pod is the cluster DNS Service ClusterIP.
+    - name: dns
+      image: busybox:1.36
+      imagePullPolicy: IfNotPresent
+      command:
+        - sh
+        - -c
+        - while :; do nslookup example.com || true; sleep 5; done
+      resources:
+        requests:
+          cpu: 5m
+          memory: 8Mi

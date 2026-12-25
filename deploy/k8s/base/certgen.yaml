@@ -1,0 +1,150 @@
+# autonoma-certgen: idempotent one-shot Job (and weekly CronJob for automatic
+# renewal) that creates and renews the mTLS Secrets in autonoma-system:
+#   - autonoma-ca     (Opaque, ca.crt)          mounted by nucleusd & receptord
+#   - autonoma-ca-key (Opaque, ca.key)          never mounted by workloads
+#   - nucleusd-tls    (kubernetes.io/tls)       serverAuth leaf for nucleusd
+#   - receptord-tls   (kubernetes.io/tls)       clientAuth leaf for receptord
+#
+# Permissions are strictly namespace-scoped to Secrets in autonoma-system
+# (get, create, update). Re-running is a no-op while the CA is valid and leaves
+# have >30 days remaining; delete the completed Job and re-apply to trigger
+# manual renewal outside the weekly CronJob schedule.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: autonoma-certgen
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: autonoma-certgen
+    app.kubernetes.io/part-of: autonoma
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: autonoma-certgen
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: autonoma-certgen
+    app.kubernetes.io/part-of: autonoma
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: autonoma-certgen
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: autonoma-certgen
+    app.kubernetes.io/part-of: autonoma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: autonoma-certgen
+subjects:
+  - kind: ServiceAccount
+    name: autonoma-certgen
+    namespace: autonoma-system
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: autonoma-certgen
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: autonoma-certgen
+    app.kubernetes.io/part-of: autonoma
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 120
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: autonoma-certgen
+        app.kubernetes.io/part-of: autonoma
+    spec:
+      serviceAccountName: autonoma-certgen
+      automountServiceAccountToken: true
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: certgen
+          image: autonoma-certgen:dev
+          # The :dev image is loaded into the node (k3d image import), never
+          # pulled from a registry.
+          imagePullPolicy: IfNotPresent
+          args:
+            - --namespace=autonoma-system
+            - --server-hosts=nucleusd,nucleusd.autonoma-system,nucleusd.autonoma-system.svc,nucleusd.autonoma-system.svc.cluster.local
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: autonoma-certgen-renew
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: autonoma-certgen
+    app.kubernetes.io/part-of: autonoma
+spec:
+  schedule: "0 0 * * 0"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      activeDeadlineSeconds: 120
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: autonoma-certgen
+            app.kubernetes.io/part-of: autonoma
+        spec:
+          serviceAccountName: autonoma-certgen
+          automountServiceAccountToken: true
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: certgen
+              image: autonoma-certgen:dev
+              # The :dev image is loaded into the node (k3d image import), never
+              # pulled from a registry.
+              imagePullPolicy: IfNotPresent
+              args:
+                - --namespace=autonoma-system
+                - --server-hosts=nucleusd,nucleusd.autonoma-system,nucleusd.autonoma-system.svc,nucleusd.autonoma-system.svc.cluster.local
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]

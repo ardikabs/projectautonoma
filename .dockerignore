@@ -1,0 +1,13 @@
+# Allow-list: the image builds need the Go module and, for the BPF object
+# built in deploy/images/receptord.Dockerfile, the bpf/ workspace. Everything
+# else (.git, .claude, .superpowers, .matrix, .bench, bin/, docs) stays out of
+# the build context, and so do cargo target directories.
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/
+!bpf/
+bpf/target
+bpf/**/target

@@ -1,0 +1,243 @@
+# k3d/MVP only: the HTTP API on 8080 (read-only JSON and /metrics, covering the
+# whole cluster) is plaintext and unauthenticated, and the memory limit is a
+# fixed 256Mi. Do not apply to shared clusters.
+#
+# nucleusd: ingests the telemetry every receptord streams over gRPC and serves
+# the aggregate as JSON and Prometheus metrics. It runs as a single-instance
+# StatefulSet with a ReadWriteOnce PVC mounted at /var/lib/nucleusd for SQLite
+# WAL persistence.
+#
+# The gRPC ingest on 7443 is mTLS (TLS 1.3, client certificate required and
+# checked against the CA). With --tls-auto, nucleusd manages its own CA
+# (ca.crt and ca.key persisted under --data-dir=/var/lib/nucleusd), publishes
+# only the public ca.crt into the autonoma-ca Secret in this namespace, signs
+# its own server certificate, and watches/approves/signs
+# certificates.k8s.io/v1 CSRs for signer autonoma.dev/receptord-client
+# (kubelet-style auto-rotation). For plaintext gRPC in a dev cluster, deploy
+# overlays/insecure instead.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nucleusd
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+---
+# Publish only the public CA certificate (ca.crt) into autonoma-ca in this
+# namespace so receptord can verify nucleusd. create cannot be restricted by
+# resourceNames in Kubernetes RBAC; get and update are scoped to autonoma-ca.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: autonoma-nucleusd-ca
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["autonoma-ca"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: autonoma-nucleusd-ca
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: autonoma-nucleusd-ca
+subjects:
+  - kind: ServiceAccount
+    name: nucleusd
+    namespace: autonoma-system
+---
+# Watch, approve, and sign certificates.k8s.io/v1 CSRs issued by receptord
+# for the autonoma.dev/receptord-client signer.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: autonoma-nucleusd-csr
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+rules:
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests/approval"]
+    verbs: ["update"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests/status"]
+    verbs: ["update"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["signers"]
+    resourceNames: ["autonoma.dev/receptord-client"]
+    verbs: ["approve", "sign"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: autonoma-nucleusd-csr
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: autonoma-nucleusd-csr
+subjects:
+  - kind: ServiceAccount
+    name: nucleusd
+    namespace: autonoma-system
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: nucleusd
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+spec:
+  serviceName: nucleusd-headless
+  replicas: 1
+  podManagementPolicy: OrderedReady
+  updateStrategy:
+    type: RollingUpdate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: nucleusd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: nucleusd
+        app.kubernetes.io/part-of: autonoma
+    spec:
+      serviceAccountName: nucleusd
+      # --tls-auto talks to the Kubernetes API to publish autonoma-ca and
+      # approve/sign receptord CSRs.
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Makes the PVC writable by the non-root user.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nucleusd
+          image: nucleusd:dev
+          # The :dev image is loaded into the node (k3d image import), never
+          # pulled from a registry.
+          imagePullPolicy: IfNotPresent
+          # nucleusd starts only with a transport mode: --tls-auto (auto-CA +
+          # CSR signer, used here), all of --tls-ca/--tls-cert/--tls-key
+          # (static Secret mTLS), or --insecure (plaintext gRPC, only through
+          # overlays/insecure).
+          args:
+            - --grpc-listen=:7443
+            - --http-listen=:8080
+            - --flush-interval=500ms
+            - --data-dir=/var/lib/nucleusd
+            - --tls-auto
+          ports:
+            - name: grpc
+              containerPort: 7443
+            - name: http
+              containerPort: 8080
+          # Allows up to 120 s (24 x 5 s) for PVC mount, CA bootstrap, and
+          # SQLite hydration before readiness/liveness probes take over.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+            timeoutSeconds: 2
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/nucleusd
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nucleusd-headless
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: nucleusd
+  ports:
+    - name: grpc
+      port: 7443
+      targetPort: grpc
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nucleusd
+  namespace: autonoma-system
+  labels:
+    app.kubernetes.io/name: nucleusd
+    app.kubernetes.io/part-of: autonoma
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: nucleusd
+  ports:
+    - name: grpc
+      port: 7443
+      targetPort: grpc
+    - name: http
+      port: 8080
+      targetPort: http

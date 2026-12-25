@@ -16,9 +16,9 @@ type FieldLoc struct {
 	Present  uint8  // 1 = resolved
 }
 
-// KernelLayout is 28 FieldLoc values in a fixed order, grouped by root type.
+// KernelLayout is 29 FieldLoc values in a fixed order, grouped by root type.
 // The kernel side indexes it by field, so the order is part of the ABI.
-// 224 bytes.
+// 232 bytes.
 type KernelLayout struct {
 	// Root `sock`; paths are __sk_common.skc_* unless noted.
 	SkFamily        FieldLoc
@@ -61,12 +61,29 @@ type KernelLayout struct {
 	SkbNetworkHeader   FieldLoc // network_header
 	SkbTransportHeader FieldLoc // transport_header
 	SkbSk              FieldLoc // sk
+	SkbProtocol        FieldLoc // protocol
 }
 
+// Per-CPU precursor rate limit defaults (docs/SRS.md FR-2.5).
+const (
+	DefaultRatelimitRatePerSec uint32 = 2000
+	DefaultRatelimitBurst      uint32 = 256
+	// RatelimitDisabled disables the per-CPU precursor token bucket when set
+	// in ReceptorConfig.RatelimitRatePerSec.
+	RatelimitDisabled uint32 = ^uint32(0)
+)
+
 // ReceptorConfig is the BPF object's .rodata global RECEPTOR_CONFIG, rewritten
-// by userspace before load. 224 bytes.
+// by userspace before load. 240 bytes.
+//
+// Zero values for RatelimitRatePerSec and RatelimitBurst select
+// DefaultRatelimitRatePerSec (2000/s/CPU) and DefaultRatelimitBurst (256) in
+// kernel space; set RatelimitRatePerSec = RatelimitDisabled to bypass rate
+// limiting.
 type ReceptorConfig struct {
-	Layout KernelLayout
+	Layout              KernelLayout // 0..232
+	RatelimitRatePerSec uint32       // 232..236
+	RatelimitBurst      uint32       // 236..240
 }
 
 // GateObservation is what a Phase-0 gate program records about the socket it

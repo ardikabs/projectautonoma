@@ -60,10 +60,65 @@ pub static DROP_REASON_FILTER: HashMap<u32, u8, DROP_REASON_FILTER_ENTRIES> = Ha
 pub static RECEPTOR_TELEMETRY: PerCpuArray<ReceptorCounters, 1> = PerCpuArray::new();
 
 /// Startup configuration, a `.rodata` global rewritten by userspace before
-/// load. `Global::load` is a volatile read, so the compiler cannot fold the
-/// all-zero initial value into the programs.
+/// load. Individual fields are read via `cfg_loc!` / `cfg_ratelimit()` using
+/// volatile pointer loads so the compiler neither constant-folds the zero
+/// initializer nor copies the entire 240-byte struct onto the BPF stack.
 #[unsafe(no_mangle)]
 pub static RECEPTOR_CONFIG: Global<ReceptorConfig> =
     // SAFETY: ReceptorConfig is plain integers; all-zero is a valid value
     // ("no field resolved").
     Global::new(unsafe { core::mem::zeroed() });
+
+/// Pointer to the `.rodata` `ReceptorConfig` global without copying it onto
+/// the BPF stack. `Global<T>` is `#[repr(transparent)]` around
+/// `MaybeUninit<T>`, so casting `&RECEPTOR_CONFIG` preserves the `.rodata`
+/// symbol address.
+#[inline(always)]
+pub fn config_ptr() -> *const ReceptorConfig {
+    core::ptr::from_ref(&RECEPTOR_CONFIG).cast::<ReceptorConfig>()
+}
+
+/// Reads the precursor rate-limit parameters directly from `.rodata`.
+#[allow(dead_code)]
+#[inline(always)]
+pub fn cfg_ratelimit() -> (u32, u32) {
+    let base = config_ptr();
+    // SAFETY: `RECEPTOR_CONFIG` is a static `.rodata` `ReceptorConfig`
+    // rewritten by userspace before load; volatile loads prevent folding the
+    // all-zero initial value.
+    unsafe {
+        (
+            core::ptr::read_volatile(core::ptr::addr_of!((*base).ratelimit_rate_per_sec)),
+            core::ptr::read_volatile(core::ptr::addr_of!((*base).ratelimit_burst)),
+        )
+    }
+}
+
+/// Reads one `FieldLoc` directly from `.rodata` as two scalar `u32` volatile
+/// loads so LLVM keeps it in registers without allocating stack slots.
+#[inline(always)]
+pub unsafe fn read_field_loc(ptr: *const crate::layout::FieldLoc) -> crate::layout::FieldLoc {
+    let raw = ptr.cast::<u32>();
+    let offset = core::ptr::read_volatile(raw);
+    let [bit_shift, bit_size, size, present] = core::ptr::read_volatile(raw.add(1)).to_ne_bytes();
+    crate::layout::FieldLoc {
+        offset,
+        bit_shift,
+        bit_size,
+        size,
+        present,
+    }
+}
+
+/// Reads a single `FieldLoc` (8 bytes) directly from `RECEPTOR_CONFIG.layout`
+/// via scalar volatile loads, avoiding any struct copy onto the BPF stack.
+macro_rules! cfg_loc {
+    ($field:ident) => {{
+        let base = $crate::maps::config_ptr();
+        // SAFETY: `RECEPTOR_CONFIG` is a static `.rodata` `ReceptorConfig`
+        // rewritten by userspace before load; volatile loads prevent folding
+        // the all-zero initial value.
+        unsafe { $crate::maps::read_field_loc(core::ptr::addr_of!((*base).layout.$field)) }
+    }};
+}
+pub(crate) use cfg_loc;

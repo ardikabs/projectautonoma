@@ -63,13 +63,18 @@ everywhere and are counted in the totals below.
 | Test | colima 6.8 arm64 | ubuntu 5.15 x86_64 | debian 6.1 x86_64 | debian 6.1 arm64 (info) | ubuntu 5.15 arm64 (info) |
 | --- | --- | --- | --- | --- | --- |
 | gate.TestGateFieldReads | PASS | PASS | PASS | FAIL (1) | FAIL (1) |
-| gate.TestGateSetStateOnly | PASS | n/r (3) | n/r (3) | PASS | PASS |
+| gate.TestGateSetStateOnly | PASS | PASS | PASS | PASS | PASS |
 | bpfload.TestInstantiateAndCloseLeavesNoPrograms | PASS | PASS | PASS | FAIL (1) | FAIL (1) |
 | bpfload.TestInstantiateLoadsMapsOnlyObject | PASS | PASS | PASS | PASS | PASS |
 | bpfload.TestInstantiateRollsBackOnBadAttachTarget | PASS | PASS | PASS | PASS | PASS |
 | bpfload.TestInstantiateRollsBackOnAttachFailure | PASS | PASS | PASS | FAIL (2) | FAIL (2) |
+| bpfload.TestInstantiateSkipsUnsupportedOptional | PASS | PASS | PASS | n/r (3) | n/r (3) |
+| bpfload.TestInstantiateUnsupportedRequiredRollsBack | PASS | PASS | PASS | n/r (3) | n/r (3) |
+| bpfload.TestInstantiateOptionalOtherFailureRollsBack | PASS | PASS | PASS | n/r (3) | n/r (3) |
 | kernlayout.TestResolveRunningKernel | PASS | PASS | PASS | PASS | PASS |
-| all rows (`passed/total`) | 38/38 | 39/39 (3) | 39/39 (3) | 37/40 | 37/40 |
+| sensors.TestTCPSensors | PASS | PASS | PASS | n/r (3) | n/r (3) |
+| sensors.TestUDPSensors | PASS | PASS | PASS | n/r (3) | n/r (3) |
+| all rows (`passed/total`) | 46/46 | 48/48 | 48/48 | 37/40 (3) | 37/40 (3) |
 
 (1) `attach program gate_tcp_sendmsg: create raw tracepoint: not supported`.
 `Instantiate` attaches the programs in name order. `gate_set_state` (tp_btf)
@@ -86,11 +91,17 @@ supported" does not name program gate_udp_sendmsg`. The test injects a
 failure on the last attach, but the real attach fails first, for the same
 reason as (1).
 
-(3) `TestGateSetStateOnly` was added in fix round 1, after the x86_64 rows
-ran. Only colima, debian-12-arm64 and ubuntu-2204-arm64 were rerun. The
-x86_64 totals are from the earlier run, which did not have this test. Its
-checks are a subset of `TestGateFieldReads`, which passes on both x86_64
-rows.
+(3) The three required rows were rerun with `make matrix` for the MVP plan's
+Task 3 (UDP sensors), which added `internal/sensors` to the matrix binaries;
+their columns and totals are from that run. The two arm64 columns are from
+the Phase-0 run, before the optional-group loader tests and the sensor tests
+existed (n/r = not run). Both arm64 kernels are expected to fail
+`sensors.TestUDPSensors`, which needs the fentry `udp_` group, the
+trampoline tests of `gate` and `bpfload`, and
+`agent.TestAgentEndToEndLocal/AllSensors`, which expects every sensor loaded.
+`sensors.TestTCPSensors` is expected to PASS there: its fixture loads the
+`udp_` group (including `udp_v6_sendmsg`) as optional, the way receptord
+does, and the TCP sensors are tp_btf.
 
 Cause: attaching `fentry`/`fexit` to a kernel function needs ftrace direct
 calls. The arm64 kernels lack them: the configs of both arm64 VMs have no
@@ -262,16 +273,31 @@ and kprobes would need per-arch `pt_regs` code.
 ## Open items
 
 - **The 13 resolved-only fields are assigned to the Plan 2 sensor tests**,
-  run on this same matrix (`make matrix`, with the same five kernels):
-  - `sk_state`, `sk_err`, `sk_ack_backlog`, `sk_max_ack_backlog`,
-    `sk_protocol`;
-  - `tp_bytes_received`, `tp_segs_in`;
-  - `icsk_accept_qlen`;
-  - `msg_namelen`;
-  - `skb_head`, `skb_network_header`, `skb_transport_header`, `skb_sk`.
+  run on this same matrix. `sensors.TestTCPSensors` and
+  `sensors.TestUDPSensors` now verify 8 of them, and the `sk_v6_daddr`
+  value, on the three required rows (colima 6.8 arm64, ubuntu 5.15 x86_64,
+  debian 6.1 x86_64; see the results table, note (3)). They were not run on
+  the arm64 6.1 and 5.15 rows.
 
-  The `sk_v6_daddr` value is also still unasserted; it belongs with the IPv6
-  sensor tests. Until all of these pass, §5.4 step 2 stays PARTIAL.
+  | Field | Sensor | What the test asserts |
+  | --- | --- | --- |
+  | `sk_protocol` | all | the key's `protocol`: 6 on the TCP keys, 17 on the UDP keys |
+  | `sk_err` | `tcp_set_state` | `TestTCPSensors/ConnectRefused`: event `reason_code == 111` (`ECONNREFUSED`) |
+  | `tp_bytes_received` | `tcp_probe` | `rx_bytes` of at least what the peer sent (16 KiB EGRESS, 64 KiB INGRESS), and below the 1 MiB history in `PreexistingConnection` |
+  | `tp_segs_in` | `tcp_probe` | `rx_packets > 0` (a lower bound only) |
+  | `msg_namelen` | `udp_sendmsg`, `udp_v6_sendmsg` (on `udpv6_sendmsg`) | exact `tx_packets` / `tx_bytes` of unconnected `sendto` (IPv4, IPv6, v4-mapped). A read below `sizeof(sockaddr_in)` (16) or `SIN6_LEN_RFC2133` (24) drops the datagram and fails the counts; the value itself is not compared |
+  | `skb_head`, `skb_network_header`, `skb_transport_header` | `udp_recv` | exact `remote_ip` and `remote_port` of received replies, taken from the IPv4 and IPv6 source address and the UDP source port, including an IPv4 reply on an `AF_INET6` socket (`family == 2`) |
+  | `sk_v6_daddr` | `flow_key_from_sk`, UDP connected send | `TestTCPSensors/DualStackListener` (`remote_ip == ::ffff:127.0.0.1` on an `AF_INET6` socket) and `TestUDPSensors/IPv6Connected` (`remote_ip == ::1`) |
+
+  Still resolved-only (5), waiting for sensors that read them:
+  - `sk_state`: `tcp_set_state` takes the states from the tracepoint
+    arguments, not from the socket;
+  - `sk_ack_backlog`, `sk_max_ack_backlog`, `icsk_accept_qlen`: the
+    listen-overflow precursor;
+  - `skb_sk`: the `kfree_skb` drop precursor.
+
+  Until these pass, and the sensor tests run on the arm64 rows or the arm64
+  floor is decided, §5.4 step 2 stays PARTIAL.
 - No fentry attach failure was observed on arm64 below 6.4, because the
   fexit failure rolls back first (note (1)). The fentry failure is inferred.
 - No x86_64 kernel at or above 6.6 was run. The only 6.6+ row is arm64 6.8

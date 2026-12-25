@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 #
-# receptord dev container. Every Rust/BPF build and every privileged test runs
-# here; the host (macOS) never gets a Rust or BPF toolchain.
+# receptord dev container. Every privileged test, the host tests of the BPF
+# logic crate and `make ebpf-dev` run here; the host (macOS) never gets a Rust
+# or BPF toolchain. The committed BPF objects are NOT built here: `make ebpf`
+# builds them in the arm64 bpf stages of deploy/images/receptord.Dockerfile, so
+# they are the same bytes on every host.
 #
 # RUST_NIGHTLY has no default: the Makefile passes it from bpf/rust-toolchain.toml
 # so that file stays the single source of truth for the pinned nightly.

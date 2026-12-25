@@ -82,6 +82,7 @@ func CheckMapSizes(spec *ebpf.CollectionSpec) error {
 var forbiddenHelpers = map[asm.BuiltinFunc]string{
 	asm.FnOverrideReturn:             "bpf_override_return",
 	asm.FnSendSignal:                 "bpf_send_signal",
+	asm.FnSendSignalThread:           "bpf_send_signal_thread",
 	asm.FnProbeWriteUser:             "bpf_probe_write_user",
 	asm.FnSetsockopt:                 "bpf_setsockopt",
 	asm.FnSockOpsCbFlagsSet:          "bpf_sock_ops_cb_flags_set",

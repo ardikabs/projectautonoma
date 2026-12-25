@@ -5,10 +5,22 @@ target = "bpfel-unknown-none"
 # memset inline. Every zero-filled stack struct then becomes a call to the
 # exported global `memset`, and the verifier rejects passing it uninitialised
 # stack ("Caller passes invalid args into func#1 ('memset')").
+#
+# --cfg bpf_target_arch: aya's build scripts (aya_build::emit_bpf_target_arch_cfg)
+# otherwise take it from the build host's triple, so the object would depend on
+# whether it was built on an arm64 or an amd64 machine. It selects only aya's
+# per-arch pt_regs bindings, which no program here uses (kprobes are not on the
+# whitelist; fentry and tp_btf read their arguments from the context array), so
+# the value is arbitrary: aarch64 is what the committed objects were first built
+# with. The canonical build of the objects (the arm64-pinned bpf stage of
+# deploy/images/receptord.Dockerfile, used by `make ebpf`, `make ebpf-verify`
+# and the image) runs on an aarch64 toolchain on every host, so this holds the
+# value there; it also keeps `make ebpf-dev` on an amd64 host from differing.
 rustflags = [
     "-C", "debuginfo=2",
     "-C", "link-arg=--btf",
     "-C", "link-arg=--disable-expand-memcpy-in-order",
+    "--cfg", "bpf_target_arch=\"aarch64\"",
 ]
 
 [unstable]

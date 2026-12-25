@@ -26,6 +26,7 @@ macro_rules! assert_layout {
 }
 pub(crate) use assert_layout;
 
+pub const DIRECTION_UNSPECIFIED: u8 = 0;
 pub const DIRECTION_INGRESS: u8 = 1;
 pub const DIRECTION_EGRESS: u8 = 2;
 
@@ -34,6 +35,25 @@ pub const SIGNAL_ZERO_WIN_REMOTE: u8 = 2;
 pub const SIGNAL_SKB_DROP: u8 = 3;
 pub const SIGNAL_LISTEN_OVERFLOW: u8 = 4;
 pub const SIGNAL_CONNECT_FAILURE: u8 = 5;
+
+pub const LISTEN_OVERFLOW_ACCEPT_QUEUE: u32 = 1;
+pub const LISTEN_OVERFLOW_SYN_QUEUE: u32 = 2;
+
+// `SockCtx::flags` bits.
+
+/// The socket's `connect()` attempt was counted at `CLOSE -> SYN_SENT`.
+pub const ATTEMPT_RECORDED: u32 = 1;
+/// A `SIGNAL_ZERO_WIN_LOCAL` edge was emitted and has not re-armed yet.
+pub const ZW_LOCAL_ACTIVE: u32 = 2;
+/// A `SIGNAL_ZERO_WIN_REMOTE` edge was emitted and has not re-armed yet.
+pub const ZW_REMOTE_ACTIVE: u32 = 4;
+/// `key` (and with it the direction) and the counter snapshots are set. A
+/// `SockCtx` that `bpf_sk_storage_get` just created is all zero, so this bit
+/// tells a new entry from an initialised one.
+pub const DIRECTION_SET: u32 = 8;
+/// `tcp_v4_connect` or `tcp_v6_connect` is currently executing on this socket;
+/// `on_close` defers synchronous connect failure handling to `fexit`.
+pub const IN_CONNECT: u32 = 16;
 
 /// Flow identity within an epoch map.
 #[repr(C)]
@@ -104,7 +124,7 @@ pub struct SockCtx {
     pub last_bytes_received: u64, // 40..48 : TCP snapshot, rx_bytes delta
     pub last_segs_out: u32,       // 48..52 : TCP snapshot, tx_packets delta
     pub last_segs_in: u32,        // 52..56 : TCP snapshot, rx_packets delta
-    pub flags: u32,               // 56..60 : bit0 ATTEMPT_RECORDED, bit1 ZW_LOCAL_ACTIVE, bit2 ZW_REMOTE_ACTIVE
+    pub flags: u32,               // 56..60 : ATTEMPT_RECORDED, ZW_LOCAL_ACTIVE, ZW_REMOTE_ACTIVE, DIRECTION_SET, IN_CONNECT
     pub _pad: u32,                // 60..64
 }
 

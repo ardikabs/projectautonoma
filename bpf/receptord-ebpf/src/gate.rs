@@ -27,8 +27,8 @@ use crate::{
         SIGNAL_CONNECT_FAILURE,
     },
     kread::{read_bits, read_bytes16, read_ptr, read_u16, read_u32, read_u64},
-    layout::{GateObservation, KernelLayout},
-    maps::{FLOW_STATS_0, PRECURSOR_EVENTS, RECEPTOR_CONFIG, RECEPTOR_TELEMETRY, SOCK_CTX},
+    layout::GateObservation,
+    maps::{cfg_loc, FLOW_STATS_0, PRECURSOR_EVENTS, RECEPTOR_TELEMETRY, SOCK_CTX},
 };
 
 /// `GATE_OBS` slots, one per program.
@@ -71,8 +71,8 @@ fn target_port() -> Option<u16> {
 
 /// Returns `sk`'s remote port in host order.
 #[inline(always)]
-fn sock_dport(sk: *const u8, l: &KernelLayout) -> Option<u16> {
-    match read_u16(sk, &l.sk_dport) {
+fn sock_dport(sk: *const u8) -> Option<u16> {
+    match read_u16(sk, cfg_loc!(sk_dport)) {
         Ok(port) => Some(u16::from_be(port)),
         Err(_) => None,
     }
@@ -82,14 +82,14 @@ fn sock_dport(sk: *const u8, l: &KernelLayout) -> Option<u16> {
 /// any hop fails. Each hop is read against its own root type (NFR-5: never
 /// `bpf_get_current_cgroup_id()`).
 #[inline(always)]
-fn sock_cgroup_id(sk: *const u8, l: &KernelLayout) -> u64 {
-    let Ok(cgroup) = read_ptr(sk, &l.sk_cgroup) else {
+fn sock_cgroup_id(sk: *const u8) -> u64 {
+    let Ok(cgroup) = read_ptr(sk, cfg_loc!(sk_cgroup)) else {
         return 0;
     };
-    let Ok(kn) = read_ptr(cgroup, &l.cgroup_kn) else {
+    let Ok(kn) = read_ptr(cgroup, cfg_loc!(cgroup_kn)) else {
         return 0;
     };
-    read_u64(kn, &l.kn_id).unwrap_or(0)
+    read_u64(kn, cfg_loc!(kn_id)).unwrap_or(0)
 }
 
 /// Clears `slot` for a new observation and counts the hit. Fields a program
@@ -135,8 +135,7 @@ pub fn gate_set_state(ctx: BtfTracePointContext) -> u32 {
     let Some(target) = target_port() else {
         return 0;
     };
-    let l = RECEPTOR_CONFIG.load().layout;
-    let Some(dport) = sock_dport(sk, &l) else {
+    let Some(dport) = sock_dport(sk) else {
         return 0;
     };
     if dport != target {
@@ -145,17 +144,17 @@ pub fn gate_set_state(ctx: BtfTracePointContext) -> u32 {
     let Some(obs) = begin_observation(SLOT_SET_STATE) else {
         return 0;
     };
-    obs.cgroup_id = sock_cgroup_id(sk, &l);
-    obs.family = read_u16(sk, &l.sk_family).unwrap_or(0);
-    obs.num = read_u16(sk, &l.sk_num).unwrap_or(0);
+    obs.cgroup_id = sock_cgroup_id(sk);
+    obs.family = read_u16(sk, cfg_loc!(sk_family)).unwrap_or(0);
+    obs.num = read_u16(sk, cfg_loc!(sk_num)).unwrap_or(0);
     obs.dport = dport;
-    obs.daddr4 = read_u32(sk, &l.sk_daddr).unwrap_or(0);
-    if let Ok(daddr6) = read_bytes16(sk, &l.sk_v6_daddr) {
+    obs.daddr4 = read_u32(sk, cfg_loc!(sk_daddr)).unwrap_or(0);
+    if let Ok(daddr6) = read_bytes16(sk, cfg_loc!(sk_v6_daddr)) {
         obs.daddr6 = daddr6;
     }
     // read_bits takes both forms sk_userlocks can have: a bitfield (on all
     // five measured kernels, 5.15 through 6.8) and a plain u8.
-    obs.userlocks = read_bits(sk, &l.sk_userlocks).unwrap_or(0);
+    obs.userlocks = read_bits(sk, cfg_loc!(sk_userlocks)).unwrap_or(0);
 
     let key = FlowKey {
         cgroup_id: obs.cgroup_id,
@@ -250,8 +249,7 @@ pub fn gate_tcp_sendmsg(ctx: FExitContext) -> u32 {
     let Some(target) = target_port() else {
         return 0;
     };
-    let l = RECEPTOR_CONFIG.load().layout;
-    let Some(dport) = sock_dport(sk, &l) else {
+    let Some(dport) = sock_dport(sk) else {
         return 0;
     };
     if dport != target {
@@ -260,17 +258,17 @@ pub fn gate_tcp_sendmsg(ctx: FExitContext) -> u32 {
     let Some(obs) = begin_observation(SLOT_TCP_SENDMSG) else {
         return 0;
     };
-    obs.cgroup_id = sock_cgroup_id(sk, &l);
-    obs.family = read_u16(sk, &l.sk_family).unwrap_or(0);
-    obs.num = read_u16(sk, &l.sk_num).unwrap_or(0);
+    obs.cgroup_id = sock_cgroup_id(sk);
+    obs.family = read_u16(sk, cfg_loc!(sk_family)).unwrap_or(0);
+    obs.num = read_u16(sk, cfg_loc!(sk_num)).unwrap_or(0);
     obs.dport = dport;
     // `struct tcp_sock` begins with `struct sock` (through
     // inet_connection_sock and inet_sock), so `sk` is also its base.
-    obs.srtt_us = read_u32(sk, &l.tp_srtt_us).map_or(0, |srtt| srtt >> 3);
-    obs.bytes_acked = read_u64(sk, &l.tp_bytes_acked).unwrap_or(0);
-    obs.segs_out = read_u32(sk, &l.tp_segs_out).unwrap_or(0);
-    obs.snd_wnd = read_u32(sk, &l.tp_snd_wnd).unwrap_or(0);
-    obs.rcv_wnd = read_u32(sk, &l.tp_rcv_wnd).unwrap_or(0);
+    obs.srtt_us = read_u32(sk, cfg_loc!(tp_srtt_us)).map_or(0, |srtt| srtt >> 3);
+    obs.bytes_acked = read_u64(sk, cfg_loc!(tp_bytes_acked)).unwrap_or(0);
+    obs.segs_out = read_u32(sk, cfg_loc!(tp_segs_out)).unwrap_or(0);
+    obs.snd_wnd = read_u32(sk, cfg_loc!(tp_snd_wnd)).unwrap_or(0);
+    obs.rcv_wnd = read_u32(sk, cfg_loc!(tp_rcv_wnd)).unwrap_or(0);
     0
 }
 
@@ -282,8 +280,7 @@ pub fn gate_udp_sendmsg(ctx: FEntryContext) -> u32 {
     let Some(target) = target_port() else {
         return 0;
     };
-    let l = RECEPTOR_CONFIG.load().layout;
-    let Ok(name) = read_ptr(msg, &l.msg_name) else {
+    let Ok(name) = read_ptr(msg, cfg_loc!(msg_name)) else {
         return 0;
     };
     // A connected socket sends with no address: msg_name is null and the
@@ -299,7 +296,7 @@ pub fn gate_udp_sendmsg(ctx: FEntryContext) -> u32 {
     let Some(obs) = begin_observation(SLOT_UDP_SENDMSG) else {
         return 0;
     };
-    obs.cgroup_id = sock_cgroup_id(sk, &l);
+    obs.cgroup_id = sock_cgroup_id(sk);
     obs.family = sin.family;
     obs.dport = dport;
     obs.daddr4 = sin.addr;

@@ -1,0 +1,144 @@
+# What scripts/bench-k3d.sh measures (SRS AC-4): the latency of an HTTP service
+# with receptord loaded on the node (ON) and with it gone (OFF).
+#
+#   fortio pod --HTTP, 16 keep-alive connections--> Service nginx --> nginx pod
+#
+# The fortio pod runs `fortio server` only to stay alive; the script starts
+# each load run with
+#   kubectl --context k3d-autonoma-e2e -n bench exec fortio -- fortio load ...
+# Both pods land on the one k3d node, which is the point: receptord watches
+# the node's sockets, so the traffic it sees is the traffic being timed.
+#
+# The resources are fixed so that every run sees the same limits:
+#   - nginx has a CPU limit of 1, far above what a static page needs at the
+#     default 5000 req/s, so CFS throttling does not shape the tail.
+#   - fortio has no CPU limit: a throttled load generator would lower the
+#     achieved QPS and blur the comparison. The script records the achieved
+#     QPS of every run.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: bench
+  labels:
+    app.kubernetes.io/part-of: autonoma-bench
+---
+# access_log is off: at thousands of requests per second, writing a log line
+# per request through the container runtime is its own load, and it would be
+# the same in both arms but add noise to both.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nginx-conf
+  namespace: bench
+data:
+  default.conf: |
+    server {
+      listen 80 default_server;
+      server_name _;
+      access_log off;
+      location / {
+        root /usr/share/nginx/html;
+        index index.html;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nginx
+  namespace: bench
+  labels:
+    app: nginx
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nginx
+  template:
+    metadata:
+      labels:
+        app: nginx
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: nginx
+          image: nginx:1.27-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 500m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 128Mi
+          # No securityContext on purpose: the official image starts as root
+          # and drops to the nginx user for its workers, which needs the
+          # runtime's default capabilities.
+          volumeMounts:
+            - name: conf
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+      volumes:
+        - name: conf
+          configMap:
+            name: nginx-conf
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+  namespace: bench
+  labels:
+    app: nginx
+spec:
+  type: ClusterIP
+  selector:
+    app: nginx
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: fortio
+  namespace: bench
+  labels:
+    app: fortio
+spec:
+  terminationGracePeriodSeconds: 1
+  automountServiceAccountToken: false
+  containers:
+    - name: fortio
+      image: fortio/fortio:1.77.0
+      imagePullPolicy: IfNotPresent
+      # The image's entrypoint is fortio itself. `server` keeps the pod alive
+      # and is otherwise idle.
+      args: ["server"]
+      ports:
+        - name: http
+          containerPort: 8080
+      readinessProbe:
+        tcpSocket:
+          port: http
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: 500m
+          memory: 64Mi
+        limits:
+          memory: 256Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]

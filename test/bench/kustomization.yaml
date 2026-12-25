@@ -1,0 +1,11 @@
+# The zero-impact benchmark workload: nginx behind a Service, and a fortio pod
+# that drives load against it. scripts/bench-k3d.sh applies this itself.
+#
+#   kubectl --context k3d-autonoma-e2e apply -k test/bench
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: bench
+
+resources:
+  - bench.yaml

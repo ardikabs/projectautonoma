@@ -137,7 +137,12 @@ name = "receptord-ebpf"
 version = "0.1.0"
 dependencies = [
  "aya-ebpf",
+ "receptord-logic",
 ]
+
+[[package]]
+name = "receptord-logic"
+version = "0.1.0"
 
 [[package]]
 name = "rustc_version"

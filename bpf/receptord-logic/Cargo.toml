@@ -1,0 +1,9 @@
+[package]
+name = "receptord-logic"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Pure, host-testable logic of the receptord BPF sensors"
+
+[lib]
+path = "src/lib.rs"
