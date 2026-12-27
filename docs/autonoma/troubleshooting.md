@@ -134,13 +134,15 @@ exit with status 1:
 | Error | Cause and fix |
 | --- | --- |
 | `receptord: --nucleus is required` | Pass `--nucleus=<host>:<port>`. |
-| `receptord: no transport security configured: set --tls-ca, --tls-cert and --tls-key, or --insecure for plaintext gRPC` | Choose a transport mode explicitly: supply all three `--tls-*` flags (mTLS) or pass `--insecure` for plaintext dev clusters. |
-| `receptord: --insecure cannot be combined with --tls-ca, --tls-cert or --tls-key` | Remove `--insecure` or remove the `--tls-*` flags; the two modes are mutually exclusive. |
+| `receptord: no transport security configured: set --tls-ca, --tls-cert and --tls-key, --tls-csr, or --insecure for plaintext gRPC` | Choose a transport mode explicitly: pass `--tls-csr` (default in Kubernetes), supply all three `--tls-*` flags, or pass `--insecure` for plaintext dev clusters. |
+| `receptord: --insecure cannot be combined with --tls-csr` or `--insecure cannot be combined with --tls-ca, --tls-cert or --tls-key` | Remove `--insecure` or remove the TLS flags; the modes are mutually exclusive. |
+| `receptord: --tls-csr cannot be combined with --tls-cert or --tls-key` | Remove `--tls-cert`/`--tls-key` when using `--tls-csr` (`--tls-ca` is allowed as an optional CA override). |
+| `receptord: --tls-csr requires --kube=auto` | Use `--kube=auto` when `--tls-csr` is enabled. |
 | `receptord: incomplete TLS configuration: missing <flags> ...` | Provide all three of `--tls-ca`, `--tls-cert`, and `--tls-key`. |
 | `receptord: --tls-server-name must not be empty` | Keep the default (`nucleusd.autonoma-system.svc`) or set the DNS name present on `nucleusd`'s certificate. |
 | `receptord: --kube is "<value>", want "auto" or "none"` | Use `--kube=auto` or `--kube=none`. |
 | `receptord: --flow-map-mem-budget must be positive` | Pass a positive byte budget (default `134217728`). |
-| `err="load TLS files: ..."` | One of `--tls-ca`, `--tls-cert`, or `--tls-key` is unreadable or invalid PEM. Check the `autonoma-ca` and `receptord-tls` Secrets and `job/autonoma-certgen`. |
+| `err="load TLS files: ..."` | One of `--tls-ca`, `--tls-cert`, or `--tls-key` is unreadable or invalid PEM (static-file mTLS mode). Verify the configured file paths and permissions. |
 | `err="listen for health probes: ..."` | `--health-listen` (default `:9090`) could not bind, usually because another process owns the port. Pick another port or pass `--health-listen=""` to disable probes. |
 | `err="diagnostic socket: ..."` | `--diag-socket` points to a missing or unwritable directory. Create the parent directory or omit `--diag-socket`. |
 
@@ -153,22 +155,23 @@ flag reference.
 contradictory:
 
 ```
-nucleusd: no transport security configured: set --tls-ca, --tls-cert and --tls-key, or --insecure for plaintext gRPC
+nucleusd: no transport security configured: set --tls-ca, --tls-cert and --tls-key, --tls-auto, or --insecure for plaintext gRPC
 ```
 
-It also exits 2 on `--insecure cannot be combined with --tls-ca, --tls-cert or
---tls-key` or `incomplete TLS configuration: missing ...`, and exits 1 with
-`gRPC credentials` / `load TLS files` if a configured PEM file is missing or
-malformed.
+It also exits 2 if `--tls-auto` is missing `--data-dir`, if modes are combined
+(`--insecure`, `--tls-auto`, or static `--tls-*`), or on `incomplete TLS
+configuration: missing ...`. It exits 1 if `--tls-auto` lacks in-cluster
+Kubernetes config or if a configured static PEM file is missing or malformed.
 
-The default deployment in `deploy/k8s/base/nucleusd.yaml` enables mTLS using
-Secrets managed by the `autonoma-certgen` Job (`autonoma-ca` and
-`nucleusd-tls`). If the pod stalls in `ContainerCreating` waiting for those
-Secrets, inspect the Job:
+The default deployment in `deploy/k8s/base/nucleusd.yaml` runs `StatefulSet/nucleusd`
+with `--tls-auto` and `--data-dir=/var/lib/nucleusd` on a `1Gi` PVC, creating
+its CA on disk and publishing only `ca.crt` into `Secret/autonoma-ca`. Check
+the StatefulSet, PVC, Secret, and CSRs if startup stalls:
 
 ```
-kubectl --context k3d-autonoma-e2e -n autonoma-system get jobs,secrets
-kubectl --context k3d-autonoma-e2e -n autonoma-system logs job/autonoma-certgen
+kubectl --context k3d-autonoma-e2e -n autonoma-system get statefulset,pvc,secret autonoma-ca
+kubectl --context k3d-autonoma-e2e -n autonoma-system logs statefulset/nucleusd
+kubectl --context k3d-autonoma-e2e get csr
 ```
 
 For a plaintext development deployment without certificates, apply
@@ -215,7 +218,7 @@ Once connectivity returns, `/v1/nodes` shows `grpc_batches_dropped` above 0 and
 Common causes are a crashed `nucleusd` pod, a Service with no ready endpoints,
 a label mismatch against `NetworkPolicy/nucleusd-ingress`, DNS failure, or a
 TLS handshake error (for example a wrong `--tls-server-name`, an expired leaf
-certificate, or mismatched CAs between `receptord-tls` and `autonoma-ca`).
+certificate, or a CA mismatch against `Secret/autonoma-ca`).
 While disconnected, `receptord` keeps harvesting and retains the newest 64
 batches in memory (32 s at 500 ms, or less when windows split), overwriting
 older batches and counting them in `grpc_batches_dropped`.
@@ -225,13 +228,14 @@ policy:
 
 ```
 kubectl --context k3d-autonoma-e2e -n autonoma-system get pods,endpoints -l app.kubernetes.io/name=nucleusd
-kubectl --context k3d-autonoma-e2e -n autonoma-system logs deploy/nucleusd
+kubectl --context k3d-autonoma-e2e -n autonoma-system logs statefulset/nucleusd
 kubectl --context k3d-autonoma-e2e -n autonoma-system get networkpolicy nucleusd-ingress -o yaml
 ```
 
-`receptord` reconnects automatically once the fault clears, and both daemons
-reload rotated leaf certificates within 30 seconds without restarting (a CA
-change still requires a restart). Dropped batches are not replayed.
+`receptord` reconnects automatically once the fault clears. In default
+`--tls-auto`/`--tls-csr` mode leaf certificates rotate automatically in memory
+(in static-file mode they reload within 30 seconds without restarting); a CA
+change still requires a restart. Dropped batches are not replayed.
 
 ## The data looks wrong
 

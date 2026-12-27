@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="autonoma-logo-title">
+  <title id="autonoma-logo-title">Autonoma logo</title>
+  <!-- Dark charcoal squircle badge with subtle rim for GitHub Dark mode -->
+  <rect x="8" y="8" width="240" height="240" rx="52" fill="#181A1F" stroke="#2E3440" stroke-width="2" />
+
+  <!-- Subtle pulse ring behind active precursor signal node (2 o'clock) -->
+  <circle cx="128" cy="46" r="15.5" fill="none" stroke="#DF743A" stroke-opacity="0.45" stroke-width="2" transform="rotate(60 128 128)" />
+
+  <!-- Six tangent-continuous curved afferent pathway branches (r=36 to r=82, every 60 deg) -->
+  <g fill="none" stroke="#F4F1EA" stroke-width="4.5" stroke-linecap="round">
+    <path d="M 108.92 97.47 C 125.88 86.87, 128.00 66.00, 128.00 46.00" />
+    <path d="M 108.92 97.47 C 125.88 86.87, 128.00 66.00, 128.00 46.00" transform="rotate(60 128 128)" />
+    <path d="M 108.92 97.47 C 125.88 86.87, 128.00 66.00, 128.00 46.00" transform="rotate(120 128 128)" />
+    <path d="M 108.92 97.47 C 125.88 86.87, 128.00 66.00, 128.00 46.00" transform="rotate(180 128 128)" />
+    <path d="M 108.92 97.47 C 125.88 86.87, 128.00 66.00, 128.00 46.00" transform="rotate(240 128 128)" />
+    <path d="M 108.92 97.47 C 125.88 86.87, 128.00 66.00, 128.00 46.00" transform="rotate(300 128 128)" />
+  </g>
+
+  <!-- Central nucleus ring and core -->
+  <circle cx="128" cy="128" r="36" fill="none" stroke="#F4F1EA" stroke-width="4.5" />
+  <circle cx="128" cy="128" r="24" fill="#2FA38A" />
+
+  <!-- Six receptor nodes (5 sage-teal, 1 terracotta-amber precursor node at 2 o'clock) -->
+  <circle cx="128" cy="46" r="10.5" fill="#2FA38A" />
+  <circle cx="128" cy="46" r="10.5" fill="#DF743A" transform="rotate(60 128 128)" />
+  <circle cx="128" cy="46" r="10.5" fill="#2FA38A" transform="rotate(120 128 128)" />
+  <circle cx="128" cy="46" r="10.5" fill="#2FA38A" transform="rotate(180 128 128)" />
+  <circle cx="128" cy="46" r="10.5" fill="#2FA38A" transform="rotate(240 128 128)" />
+  <circle cx="128" cy="46" r="10.5" fill="#2FA38A" transform="rotate(300 128 128)" />
+</svg>

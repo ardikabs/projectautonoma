@@ -66,7 +66,7 @@ cd projectautonoma
 make dev-image   # build the dev container (Go, Rust nightly, bpf-linker, bpftool, protoc)
 make ebpf        # rebuild the two committed BPF objects (optional; see below)
 make test        # run unprivileged Go tests and receptord-logic host unit tests
-make images      # build receptord:dev, nucleusd:dev, and autonoma-certgen:dev
+make images      # build receptord:dev and nucleusd:dev
 ```
 
 Any target that requires the dev container builds `make dev-image`
@@ -94,12 +94,14 @@ run it, `scripts/e2e-k3d.sh` performs the following sequence:
 
 1. Creates the single-node k3d cluster `autonoma-e2e` if it does not already
    exist, without switching your current `kubectl` context.
-2. Runs `make images` and imports `receptord:dev`, `nucleusd:dev`, and
-   `autonoma-certgen:dev` into the cluster.
-3. Applies `deploy/k8s` (the default mTLS deployment) and waits for the
-   `autonoma-certgen` Job to create the TLS Secrets (`autonoma-ca`,
-   `autonoma-ca-key`, `nucleusd-tls`, and `receptord-tls`), then waits for
-   `nucleusd` and `receptord` to roll out. For plaintext development clusters
+2. Runs `make images` and imports `receptord:dev` and `nucleusd:dev` into the
+   cluster.
+3. Applies `deploy/k8s` (the default mTLS deployment), waits for
+   `StatefulSet/nucleusd` (`--tls-auto`, persisting its CA in
+   `/var/lib/nucleusd` and publishing only `ca.crt` in `Secret/autonoma-ca`)
+   and `DaemonSet/receptord` (`--tls-csr`, requesting a per-node client cert
+   for `autonoma.dev/receptord-client`) to roll out, and verifies the
+   `autonoma-ca` Secret excludes `ca.key`. For plaintext development clusters
    without certificates, `deploy/k8s/overlays/insecure` disables mTLS instead.
 4. Verifies that `receptord` streams to `nucleusd` over mTLS and that
    `nucleusd` rejects a client certificate signed by an unrelated CA.
@@ -169,7 +171,7 @@ To reclaim Docker disk space afterwards, remove the dev images and build cache
 volumes you no longer need:
 
 ```
-docker image rm receptord:dev nucleusd:dev autonoma-certgen:dev
+docker image rm receptord:dev nucleusd:dev
 docker volume rm receptord-go-mod receptord-go-build receptord-cargo-registry receptord-cargo-target
 ```
 

@@ -22,8 +22,8 @@ runs all builds and tests inside Docker using two images:
 | `proto` | Runs `protoc` with `protoc-gen-go` and `protoc-gen-go-grpc` in the dev container for every `.proto` under `proto/`, writing generated Go files into `api/`. |
 | `test` | Runs `go test -count=1 ./...` and `cargo test --manifest-path bpf/Cargo.toml -p receptord-logic --target <host triple>` inside the dev container. |
 | `test-priv` | Runs `go test -count=1 -p 1 -tags privileged ./...` in a `--privileged --cgroupns=host` dev container. |
-| `build` | Runs `CGO_ENABLED=0 go build -trimpath -o bin/ ./cmd/...` in the dev container, producing static Linux binaries for `receptord`, `nucleusd`, `certgen`, and `receptorctl` matching the Docker VM's architecture. |
-| `images` | Builds `receptord:dev`, `nucleusd:dev`, and `autonoma-certgen:dev` for the local Docker daemon's architecture, passing `--build-arg VERSION=$(VERSION)` (default `dev`). |
+| `build` | Runs `CGO_ENABLED=0 go build -trimpath -o bin/ ./cmd/...` in the dev container, producing static Linux binaries for `receptord`, `nucleusd`, and `receptorctl` matching the Docker VM's architecture. |
+| `images` | Builds `receptord:dev` and `nucleusd:dev` for the local Docker daemon's architecture, passing `--build-arg VERSION=$(VERSION)` (default `dev`). |
 | `e2e` | Runs `scripts/e2e-k3d.sh` with `E2E_DEV_IMAGE=$(IMAGE)`. Creates and tears down a k3d cluster unless `E2E_KEEP=1` is set. |
 | `bench` | Runs `scripts/bench-k3d.sh` with `BENCH_DEV_IMAGE=$(IMAGE)` (takes about 20 minutes). |
 | `matrix` | Runs `scripts/matrix.sh` with `DOCKER` and `IMAGE`. Requires `limactl` on the host. |
@@ -123,7 +123,7 @@ with `protoc-gen-go@latest` and `protoc-gen-go-grpc@latest`, plus `clang`,
 
 ## Runtime images
 
-All three runtime images compile Go on `$BUILDPLATFORM` using a digest-pinned
+Both runtime images compile Go on `$BUILDPLATFORM` using a digest-pinned
 `golang:1.26.11` stage with `-ldflags "-s -w -X main.version=$VERSION"` and
 cross-compile into a digest-pinned `gcr.io/distroless/static-debian12` base:
 
@@ -132,8 +132,6 @@ cross-compile into a digest-pinned `gcr.io/distroless/static-debian12` base:
   DaemonSet manifest), entrypoint `/receptord`.
 - `nucleusd:dev` (`deploy/images/nucleusd.Dockerfile`): Go build only, runs as
   `USER 65532`, exposes `7443` and `8080`, entrypoint `/nucleusd`.
-- `autonoma-certgen:dev` (`deploy/images/certgen.Dockerfile`): Go build of
-  `./cmd/certgen` only, runs as `USER 65532`, entrypoint `/certgen`.
 
 `make images` requires network access to download Go modules, the Rust nightly,
 and `bpf-linker` on a cold cache.

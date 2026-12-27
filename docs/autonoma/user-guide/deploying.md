@@ -9,46 +9,38 @@
 | File under `deploy/k8s/base/` | Objects |
 | --- | --- |
 | `namespace.yaml` | Namespace `autonoma-system`, labelled `pod-security.kubernetes.io/enforce: privileged`. |
-| `certgen.yaml` | ServiceAccount, namespace-scoped Role and RoleBinding, and one-shot Job `autonoma-certgen` (`autonoma-certgen:dev`) that idempotently creates and renews the four mTLS Secrets. |
-| `nucleusd.yaml` | Deployment `nucleusd` (1 replica) and ClusterIP Service `nucleusd` exposing `grpc` (7443) and `http` (8080). |
-| `receptord.yaml` | ServiceAccount `receptord`, ClusterRole and ClusterRoleBinding `autonoma-receptord`, and DaemonSet `receptord`. |
+| `nucleusd.yaml` | ServiceAccount `nucleusd`, Role/RoleBinding `autonoma-nucleusd-ca`, ClusterRole/ClusterRoleBinding `autonoma-nucleusd-csr`, StatefulSet `nucleusd` (1 replica, `1Gi` `ReadWriteOnce` PVC at `/var/lib/nucleusd` for SQLite WAL and CA persistence), headless Service `nucleusd-headless`, and ClusterIP Service `nucleusd` exposing `grpc` (7443) and `http` (8080). |
+| `receptord.yaml` | ServiceAccount `receptord`, ClusterRole/ClusterRoleBinding `autonoma-receptord`, Role/RoleBinding `autonoma-receptord-ca`, and DaemonSet `receptord`. |
 | `networkpolicy.yaml` | NetworkPolicy `nucleusd-ingress`. |
 
-For local development or troubleshooting without certificates, `deploy/k8s/overlays/insecure/` removes `autonoma-certgen` (its Job and RBAC) and the TLS Secret volumes, and switches both daemons to `--insecure` plaintext gRPC. Both daemons log a warning at startup in that mode.
+For local development or troubleshooting without certificates, `deploy/k8s/overlays/insecure/` switches `nucleusd` from `--tls-auto` to `--insecure` and `receptord` from `--tls-csr`/`--tls-server-name` to `--insecure` for plaintext gRPC. Both daemons log a warning at startup in that mode.
 
-The manifests reference local `:dev` images built by `make images` (`receptord:dev`, `nucleusd:dev`, and `autonoma-certgen:dev`) with `imagePullPolicy: IfNotPresent`, so import them into your k3d cluster before applying:
+The manifests reference local `:dev` images built by `make images` (`receptord:dev` and `nucleusd:dev`) with `imagePullPolicy: IfNotPresent`, so import them into your k3d cluster before applying:
 
 ```
 make images
-k3d image import receptord:dev nucleusd:dev autonoma-certgen:dev -c autonoma-e2e
+k3d image import receptord:dev nucleusd:dev -c autonoma-e2e
 kubectl --context k3d-autonoma-e2e apply -k deploy/k8s
-kubectl --context k3d-autonoma-e2e -n autonoma-system wait --for=condition=complete job/autonoma-certgen --timeout=120s
-kubectl --context k3d-autonoma-e2e -n autonoma-system rollout status deploy/nucleusd
+kubectl --context k3d-autonoma-e2e -n autonoma-system rollout status statefulset/nucleusd
 kubectl --context k3d-autonoma-e2e -n autonoma-system rollout status ds/receptord
 ```
 
-`make e2e` automates this sequence and runs end-to-end assertions against a throwaway k3d cluster (we have not run `make e2e` yet). To inspect the rendered manifests without a cluster, run `kustomize build deploy/k8s` or `kustomize build deploy/k8s/overlays/insecure`.
+`make e2e` automates this sequence and runs end-to-end assertions against a throwaway k3d cluster (we have not run `make e2e` yet). To inspect the rendered manifests without a cluster, run `kubectl kustomize deploy/k8s` or `kubectl kustomize deploy/k8s/overlays/insecure`.
 
 Rebuilt `:dev` images keep the same tag, so running pods continue using the old image until you restart them:
 
 ```
-kubectl --context k3d-autonoma-e2e -n autonoma-system rollout restart deploy/nucleusd ds/receptord
+kubectl --context k3d-autonoma-e2e -n autonoma-system rollout restart statefulset/nucleusd ds/receptord
 ```
 
 ## mTLS certificates
 
-By default, the `autonoma-certgen` Job manages four Secrets in `autonoma-system`:
+By default, `deploy/k8s` uses kubelet-style `certificates.k8s.io/v1` CSR auto-rotation with no separate bootstrap Job or static leaf Secrets:
 
-| Secret | Type and keys | Mounted by |
-| --- | --- | --- |
-| `autonoma-ca` | `Opaque` (`ca.crt`) | `nucleusd` and `receptord` |
-| `autonoma-ca-key` | `Opaque` (`ca.key`) | Neither workload (used only by `autonoma-certgen`) |
-| `nucleusd-tls` | `kubernetes.io/tls` (`tls.crt`, `tls.key`) | `nucleusd` (`serverAuth`, SANs for `nucleusd` in `autonoma-system`) |
-| `receptord-tls` | `kubernetes.io/tls` (`tls.crt`, `tls.key`) | `receptord` (`clientAuth`, CN `receptord`) |
+- `nucleusd` runs with `--tls-auto` and `--data-dir=/var/lib/nucleusd`. On first startup it creates an ECDSA P-256 CA (`ca.crt` and `ca.key`, valid for 2 years) persisted on its `1Gi` PVC, publishes only the public `ca.crt` into `Secret/autonoma-ca` in `autonoma-system`, signs and auto-rotates its own in-memory server certificate (default TTL 24 hours, SANs for `nucleusd` in `autonoma-system`), and watches/approves/signs CSRs for signer `autonoma.dev/receptord-client` submitted by `system:serviceaccount:autonoma-system:receptord`. The CA private key (`ca.key`) never leaves `/var/lib/nucleusd`.
+- `receptord` runs with `--tls-csr` and `--tls-server-name=nucleusd.autonoma-system.svc`. It generates a per-node ECDSA P-256 key in memory, submits a `certificates.k8s.io/v1` CSR for `autonoma.dev/receptord-client`, rotates its client certificate automatically at 70% to 80% of lifetime, and reads `ca.crt` from `Secret/autonoma-ca` to verify `nucleusd`.
 
-`autonoma-certgen` is idempotent: re-running it does nothing while the CA (valid for 2 years) is healthy and leaf certificates (valid for 90 days) have more than 30 days remaining. Delete the completed Job and re-apply `deploy/k8s` to run a renewal check. Both `nucleusd` and `receptord` re-read their leaf certificate and key files when the files change (checking at most once every 30 seconds), so rotating `nucleusd-tls` or `receptord-tls` requires no pod restart. Replacing the CA requires restarting both workloads because each daemon loads `ca.crt` once at startup.
-
-If you prefer generating certificates locally with OpenSSL instead of running `autonoma-certgen`, `scripts/gen-certs.sh` writes ECDSA P-256 certificates into `.certs/` and can push `autonoma-ca`, `nucleusd-tls`, and `receptord-tls` directly to the `k3d-autonoma-e2e` context with `scripts/gen-certs.sh --apply` (use `--renew` to reissue leaves or `--force` to replace the CA).
+If you want to supply static PEM files instead (for example outside Kubernetes), both daemons still accept `--tls-ca`, `--tls-cert`, and `--tls-key` and reload rotated leaf certificate and key files at most once every 30 seconds. `scripts/gen-certs.sh` remains available as a local OpenSSL helper (and is used by `scripts/e2e-k3d.sh --other-ca` for mTLS rejection testing).
 
 ## `receptord` DaemonSet
 
@@ -57,9 +49,7 @@ In `deploy/k8s/base/receptord.yaml`, the DaemonSet launches `receptord` with:
 ```
 --nucleus=nucleusd.autonoma-system.svc:7443
 --tls-server-name=nucleusd.autonoma-system.svc
---tls-ca=/etc/autonoma/ca/ca.crt
---tls-cert=/etc/autonoma/tls/tls.crt
---tls-key=/etc/autonoma/tls/tls.key
+--tls-csr
 --health-listen=:9090
 --flow-map-mem-budget=134217728
 ```
@@ -76,9 +66,10 @@ Key pod settings:
 | `updateStrategy` | RollingUpdate, `maxUnavailable: 1` | Replaces one node's agent at a time during rollouts. |
 | `minReadySeconds` | 5 | Prevents a pod that loads sensors and immediately crashes from counting as available. |
 | `terminationGracePeriodSeconds` | 10 | Gives the harvest loop and gRPC client time to stop cleanly; the kernel detaches links when the process exits. |
-| `automountServiceAccountToken` | `true` | Provides credentials for the node-scoped pod informer (`--kube=auto`). |
+| `automountServiceAccountToken` | `true` | Provides credentials for the node-scoped pod informer (`--kube=auto`), CSR submission (`--tls-csr`), and watching `Secret/autonoma-ca`. |
+| `startupProbe` | `GET /readyz` on port `health` (9090), `periodSeconds: 5`, `failureThreshold: 36`, `timeoutSeconds: 2` | Allows up to 180 s for PVC bind, CA/CSR issuance, pod-cache sync, BPF load, and the first batch before liveness checks start. |
 | `readinessProbe` | `GET /readyz` on port `health` (9090), `timeoutSeconds: 2` | Returns 200 once the sensors load and a batch is built; returns 503 during startup and as soon as shutdown starts. |
-| `livenessProbe` | `GET /healthz` on port `health` (9090), `initialDelaySeconds: 40`, `periodSeconds: 10`, `failureThreshold: 3`, `timeoutSeconds: 2` | Stays 200 for a 60-second startup grace period, then requires a harvest tick within `max(3 x flush interval, 5 s)` so kubelet restarts a wedged loop. |
+| `livenessProbe` | `GET /healthz` on port `health` (9090), `periodSeconds: 10`, `failureThreshold: 3`, `timeoutSeconds: 2` | Requires a harvest tick within `max(3 x flush interval, 5 s)` after `startupProbe` passes so kubelet restarts a wedged loop. |
 
 ### Security context and capabilities
 
@@ -105,40 +96,40 @@ Loading and attaching passive tracing eBPF programs requires `CAP_BPF` and `CAP_
 | --- | --- | --- | --- |
 | `kernel-btf` | `hostPath` `/sys/kernel/btf` | `/sys/kernel/btf` (read-only) | Supplies the running kernel's BTF so `receptord` resolves kernel struct field offsets at startup. |
 | `host-cgroup` | `hostPath` `/sys/fs/cgroup` | `/host/sys/fs/cgroup` (read-only) | Exposes the host cgroup v2 hierarchy so `receptord` maps cgroup IDs to pods and reads cgroup resource files. |
-| `tls` | Secret `receptord-tls` (`0400`) | `/etc/autonoma/tls` (read-only) | Provides the `receptord` client certificate and private key for mTLS. |
-| `ca` | Secret `autonoma-ca` (`0400`) | `/etc/autonoma/ca` (read-only) | Provides the CA certificate used to verify `nucleusd`. |
 
 `receptord` defaults `--cgroup-root` to `/host/sys/fs/cgroup` whenever that directory exists. A pod's own `/sys/fs/cgroup` is scoped to its private cgroup namespace and hides other pods on the node, so pod attribution and resource deltas break without the `host-cgroup` mount.
 
-Both TLS Secret volumes mount as directories rather than `subPath` mounts so kubelet updates propagate to the live certificate reloader. Neither Secret is marked `optional`, so a missing Secret keeps the pod in `ContainerCreating` instead of letting it start without credentials.
-
 ### RBAC
 
-With `--kube=auto` (the default), `receptord` builds an in-cluster Kubernetes client and runs a pod informer scoped to its own node (`spec.nodeName=<node>`). The ClusterRole grants read-only pod access:
+With `--kube=auto` and `--tls-csr`, `receptord` uses an in-cluster Kubernetes client for its node-scoped pod informer (`spec.nodeName=<node>`), CSR auto-rotation, and reading `Secret/autonoma-ca`. ClusterRole `autonoma-receptord` grants:
 
 ```yaml
 rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["certificates.k8s.io"]
+    resources: ["certificatesigningrequests"]
+    verbs: ["create", "get", "watch"]
 ```
 
-The role is cluster-wide because pods run in every namespace. If the informer's initial list does not sync within 30 seconds, `receptord` exits; see [Pod cache sync timeout](../troubleshooting.md#pod-cache-sync-timeout). Pass `--kube=none` to run without pod metadata and without Kubernetes RBAC.
+Namespace-scoped Role `autonoma-receptord-ca` in `autonoma-system` grants `get` and `watch` on `Secret/autonoma-ca` only. The pod role is cluster-wide because pods run in every namespace. If the informer's initial list does not sync within 30 seconds, `receptord` exits; see [Pod cache sync timeout](../troubleshooting.md#pod-cache-sync-timeout). Pass `--kube=none` (with static TLS flags or `--insecure`) to run without pod metadata and without Kubernetes RBAC.
 
-## `nucleusd` Deployment
+## `nucleusd` StatefulSet
 
-In `deploy/k8s/base/nucleusd.yaml`, `nucleusd` starts with `--grpc-listen=:7443`, `--http-listen=:8080`, `--flush-interval=500ms`, `--tls-ca=/etc/autonoma/ca/ca.crt`, `--tls-cert=/etc/autonoma/tls/tls.crt`, and `--tls-key=/etc/autonoma/tls/tls.key`. It requires an explicit transport mode: either all three `--tls-*` flags (the default base manifest) or `--insecure` (via `deploy/k8s/overlays/insecure/`).
+In `deploy/k8s/base/nucleusd.yaml`, `nucleusd` starts with `--grpc-listen=:7443`, `--http-listen=:8080`, `--flush-interval=500ms`, `--data-dir=/var/lib/nucleusd`, and `--tls-auto`. It requires an explicit transport mode: `--tls-auto` (the default base manifest), all three static `--tls-*` flags, or `--insecure` (via `deploy/k8s/overlays/insecure/`).
 
 | Setting | Value |
 | --- | --- |
-| Pod security | `runAsNonRoot: true`, UID/GID 65532, `fsGroup: 65532` (for group-readable Secret mounts), seccomp `RuntimeDefault`. |
+| Pod security | `runAsNonRoot: true`, UID/GID 65532, `fsGroup: 65532` (makes the PVC writable by the non-root user), seccomp `RuntimeDefault`. |
 | Container security | `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, all capabilities dropped. |
-| `automountServiceAccountToken` | `false` (`nucleusd` never contacts the Kubernetes API). |
-| Secret volumes | `nucleusd-tls` at `/etc/autonoma/tls` and `autonoma-ca` at `/etc/autonoma/ca` (mode `0440`, read-only directories). |
-| Probes | Readiness and liveness `GET /healthz` on port `http` (8080). |
+| `automountServiceAccountToken` | `true` (`--tls-auto` publishes `Secret/autonoma-ca` and approves/signs `receptord` CSRs). |
+| Storage | `1Gi` `ReadWriteOnce` `volumeClaimTemplate` (`data`) mounted at `/var/lib/nucleusd` for SQLite WAL persistence and the CA files (`ca.crt`, `ca.key`). |
+| RBAC | Role `autonoma-nucleusd-ca` (`create` on `secrets`, `get`/`update` on `Secret/autonoma-ca`); ClusterRole `autonoma-nucleusd-csr` (`get`/`list`/`watch` on CSRs, `update` on approval/status, `approve`/`sign` on `autonoma.dev/receptord-client`). |
+| Probes | Startup (`GET /healthz`, 5s period, 24 failures for up to 120s), readiness, and liveness `GET /healthz` on port `http` (8080). |
 | Resources | Requests 20m CPU and 64Mi memory; limit 256Mi memory. |
 
-`nucleusd` keeps all aggregated state in memory. Restarting the pod clears all workloads, endpoint totals, and signals, and running more than one replica would split incoming node streams across separate in-memory stores.
+`nucleusd` runs as a single replica with SQLite WAL persistence on `/var/lib/nucleusd`, so workload history and the CA survive pod restarts. Running more than one replica is not supported.
 
 ## NetworkPolicy
 
@@ -185,7 +176,7 @@ We have not measured the 96 MiB RSS target or the map headroom on k3d yet; `make
 
 There is no supported production deployment path outside k3d yet. If you experiment on another disposable cluster:
 
-- Build and push `receptord:dev`, `nucleusd:dev`, and `autonoma-certgen:dev` to a registry your nodes can pull from, and override `image` and `imagePullPolicy` in your own kustomize overlay.
+- Build and push `receptord:dev` and `nucleusd:dev` to a registry your nodes can pull from, and override `image` and `imagePullPolicy` in your own kustomize overlay.
 - Verify that every node runs a supported Linux kernel with BTF and cgroup v2 ([Kernel compatibility](../reference/kernel-compatibility.md)).
 - Confirm that the cluster CNI enforces `NetworkPolicy` and that port 8080 is not exposed to untrusted callers.
 - Pin the target cluster explicitly in every `kubectl` command:

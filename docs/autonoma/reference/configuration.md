@@ -1,6 +1,6 @@
 # Configuration
 
-This reference documents every flag, environment variable, build argument, script knob, and internal constant defined in `cmd/receptord/main.go`, `cmd/nucleusd/main.go`, `cmd/certgen/main.go`, `cmd/receptorctl/main.go`, the `Makefile`, the Dockerfiles, and `scripts/*.sh`. All four Go binaries use the standard `flag` package, so `-flag` and `--flag` are equivalent and both `--flag=value` and `--flag value` work.
+This reference documents every flag, environment variable, build argument, script knob, and internal constant defined in `cmd/receptord/main.go`, `cmd/nucleusd/main.go`, `cmd/receptorctl/main.go`, the `Makefile`, the Dockerfiles, and `scripts/*.sh`. All three Go binaries use the standard `flag` package, so `-flag` and `--flag` are equivalent and both `--flag=value` and `--flag value` work.
 
 ## receptord flags
 
@@ -10,10 +10,15 @@ This reference documents every flag, environment variable, build argument, scrip
 | `--node-name` | string | `$NODE_NAME`, else the hostname | Node name stamped on every batch and used to scope the pod informer (`spec.nodeName`). |
 | `--cgroup-root` | string | `/host/sys/fs/cgroup` if that directory exists, else `/sys/fs/cgroup` | cgroup v2 mount point used to resolve cgroup IDs and read CPU, memory, and PSI files. |
 | `--flush-interval` | duration | `500ms` | Initial harvest interval, clamped to `100ms..10s` (`0` means `500ms`). Replaced by the first settings directive from `nucleusd`; see [Flush interval](#flush-interval). |
-| `--tls-ca` | string | empty | PEM file with the CA that signs the `nucleusd` server certificate. |
+| `--tls-ca` | string | empty | PEM file with the CA that signs the `nucleusd` server certificate (optional CA override with `--tls-csr`). |
 | `--tls-cert` | string | empty | PEM file with the `receptord` client certificate chain. |
 | `--tls-key` | string | empty | PEM file with the private key matching `--tls-cert`. |
 | `--tls-server-name` | string | `nucleusd.autonoma-system.svc` | Server name `nucleusd`'s certificate must carry when using mTLS. Must not be empty in mTLS mode. |
+| `--tls-csr` | bool | `false` | Kubelet-style CSR auto-rotation via Kubernetes `certificates.k8s.io/v1` (in-memory per-node key, rotates at 70% to 80% lifetime). Requires `--kube=auto`. |
+| `--tls-signer-name` | string | `autonoma.dev/receptord-client` | `certificates.k8s.io/v1` `signerName` requested with `--tls-csr`. |
+| `--tls-namespace` | string | `autonoma-system` | Namespace holding `--tls-ca-secret` when `--tls-csr` is enabled. |
+| `--tls-ca-secret` | string | `autonoma-ca` | Secret name holding `ca.crt` when `--tls-csr` is enabled. |
+| `--tls-leaf-ttl` | duration | `24h` | Desired client certificate lifetime with `--tls-csr` (must be > 0). |
 | `--insecure` | bool | `false` | Stream plaintext gRPC without authentication (development only; cannot be combined with `--tls-*`). |
 | `--flow-map-mem-budget` | uint (bytes) | `134217728` (128 MiB) | Combined memory budget of both epoch flow maps. Sizes each map to `min(32768, budget / (144 B × possible CPUs))` entries, floored at 1024. Must be positive. |
 | `--health-listen` | string | `:9090` | Listen address for plain-HTTP `/healthz` (liveness) and `/readyz` (readiness) endpoints. Empty disables them. |
@@ -22,7 +27,7 @@ This reference documents every flag, environment variable, build argument, scrip
 | `--ratelimit-burst` | uint | `256` | Per-CPU precursor token-bucket burst size. |
 | `--kube` | string | `auto` | Pod metadata source: `auto` uses in-cluster Kubernetes config when present and runs without pod metadata otherwise; `none` disables Kubernetes metadata. |
 
-`receptord` requires exactly one transport mode: either all three `--tls-*` flags (`--tls-ca`, `--tls-cert`, `--tls-key`) for mutually authenticated TLS 1.3, or `--insecure` for plaintext. With mTLS, `receptord` reads the CA file once at startup and checks `--tls-cert` and `--tls-key` at most every 30 s, reloading them automatically when their modification time or size changes (a failed reload keeps the previous pair and logs `tls key pair reload failed, keeping the previous certificate`).
+`receptord` requires exactly one transport mode: `--tls-csr` (optionally with `--tls-ca`) for kubelet-style CSR auto-rotation, all three static `--tls-*` flags (`--tls-ca`, `--tls-cert`, `--tls-key`) for file-based mTLS 1.3, or `--insecure` for plaintext. In static-file mode, `receptord` reads the CA file once at startup and checks `--tls-cert` and `--tls-key` at most every 30 s, reloading them automatically when their modification time or size changes (a failed reload keeps the previous pair and logs `tls key pair reload failed, keeping the previous certificate`).
 
 Help output (the `--node-name` default shows the local hostname, shown here as `<hostname>`):
 
@@ -84,12 +89,22 @@ Exit status: `0` after a clean shutdown (`SIGTERM`, `SIGINT`) or `-h`; `1` when 
 | `--grpc-listen` | string | `:7443` | Listen address for `receptord` streams: gRPC over mTLS, or plaintext with `--insecure`. |
 | `--http-listen` | string | `:8080` | Listen address for the HTTP API, `/metrics`, and `/healthz`. Always plaintext. |
 | `--flush-interval` | duration | `500ms` | Harvest interval directed to every `receptord`. Must be within `100ms..10s`, otherwise startup fails. |
+| `--data-dir` | string | empty | Directory for embedded SQLite WAL persistence (and the CA files when `--tls-auto` is set). Empty runs in memory. |
+| `--workload-ttl` | duration | `10m` | How long an unseen workload is kept in memory and across restarts (must be > 0). |
+| `--persist-interval` | duration | `1s` | Interval between background SQLite WAL syncs when `--data-dir` is set (must be > 0). |
 | `--tls-ca` | string | empty | PEM file with the CA that signs `receptord` client certificates. |
 | `--tls-cert` | string | empty | PEM file with the server certificate chain. |
 | `--tls-key` | string | empty | PEM file with the private key matching `--tls-cert`. |
+| `--tls-auto` | bool | `false` | Manage Autonoma CA in `--data-dir`, publish `ca.crt` to `--tls-ca-secret`, auto-rotate in-memory server cert, and approve/sign `receptord` CSRs via `certificates.k8s.io/v1`. Requires `--data-dir`. |
+| `--tls-server-hosts` | string | `nucleusd,nucleusd.autonoma-system,nucleusd.autonoma-system.svc,nucleusd.autonoma-system.svc.cluster.local` | Comma-separated DNS/IP SANs for the auto-rotated server certificate. |
+| `--tls-signer-name` | string | `autonoma.dev/receptord-client` | `certificates.k8s.io/v1` `signerName` served by `nucleusd` for `receptord` CSRs. |
+| `--tls-allowed-username` | string | `system:serviceaccount:autonoma-system:receptord` | Kubernetes username permitted to request `receptord` client certificates (empty allows any). |
+| `--tls-namespace` | string | `autonoma-system` | Namespace in which `nucleusd` publishes `--tls-ca-secret`. |
+| `--tls-ca-secret` | string | `autonoma-ca` | Secret name in which `nucleusd` publishes `ca.crt`. |
+| `--tls-leaf-ttl` | duration | `24h` | Lifetime of auto-rotated server and signed client certificates (must be > 0). |
 | `--insecure` | bool | `false` | Serve the gRPC stream in plaintext without authentication (development only; excludes `--tls-*`). |
 
-`nucleusd` requires either all three `--tls-*` flags or `--insecure`. With TLS, it enforces TLS 1.3 and a client certificate signed by `--tls-ca`, re-checking `--tls-cert` and `--tls-key` at most every 30 s and reloading them on modification time or size changes (a failed reload keeps the previous certificate and logs `tls key pair reload failed, keeping the previous certificate`). The CA file is read once at startup.
+`nucleusd` requires exactly one transport mode: `--tls-auto` (with `--data-dir`), all three static `--tls-*` flags, or `--insecure`. With TLS, it enforces TLS 1.3 and a client certificate signed by the active CA. In static-file mode it re-checks `--tls-cert` and `--tls-key` at most every 30 s and reloads them on modification time or size changes (a failed reload keeps the previous certificate and logs `tls key pair reload failed, keeping the previous certificate`), reading the CA file once at startup.
 
 ```
 Usage of nucleusd:
@@ -115,32 +130,12 @@ Flag validation errors are printed as `nucleusd: <error>` with exit status 2:
 | --- | --- |
 | positional argument | `unexpected argument "<arg>"` |
 | interval out of range | `--flush-interval is <value>, want 100ms..10s` |
-| neither mode | `no transport security configured: set --tls-ca, --tls-cert and --tls-key, or --insecure for plaintext gRPC` |
-| both modes | `--insecure cannot be combined with --tls-ca, --tls-cert or --tls-key` |
+| neither mode | `no transport security configured: set --tls-ca, --tls-cert and --tls-key, --tls-auto, or --insecure for plaintext gRPC` |
+| conflicting modes | `--insecure cannot be combined with --tls-auto`, `--insecure cannot be combined with --tls-ca, --tls-cert or --tls-key`, or `--tls-auto cannot be combined with --tls-ca, --tls-cert or --tls-key` |
+| `--tls-auto` without `--data-dir` | `--tls-auto requires --data-dir to persist the Autonoma CA` |
 | partial TLS flags | `incomplete TLS configuration: missing <flags> (--tls-ca, --tls-cert and --tls-key are all required)` |
 
 Unreadable TLS files log `gRPC credentials` with `err="load TLS files: ..."`, and a listen failure logs `listen for gRPC` or `listen for HTTP`; both exit with status 1.
-
-## certgen flags
-
-`certgen` (`cmd/certgen/main.go`) idempotently creates and renews the mTLS PKI (ECDSA P-256 CA plus `nucleusd` server and `receptord` client certificates). In its default Kubernetes mode it runs as a Job and manages four Secrets in one namespace; with `--out-dir` it reads and writes PEM files locally without contacting a cluster.
-
-| Flag | Type | Default | Meaning |
-| --- | --- | --- | --- |
-| `--namespace` | string | `autonoma-system` | Kubernetes namespace where the mTLS Secrets live (must not be empty unless `--out-dir` is set). |
-| `--ca-secret` | string | `autonoma-ca` | Secret name for the public CA certificate (key `ca.crt`). |
-| `--ca-key-secret` | string | `autonoma-ca-key` | Secret name for the CA private key (key `ca.key`; never mounted by workloads). |
-| `--server-secret` | string | `nucleusd-tls` | TLS Secret name (`kubernetes.io/tls`) for `nucleusd`. |
-| `--client-secret` | string | `receptord-tls` | TLS Secret name (`kubernetes.io/tls`) for `receptord`. |
-| `--server-hosts` | string | `nucleusd,nucleusd.autonoma-system,nucleusd.autonoma-system.svc,nucleusd.autonoma-system.svc.cluster.local` | Comma-separated DNS names or IP addresses placed in `nucleusd-tls` SANs. |
-| `--ca-ttl` | duration | `17520h0m0s` (730 days) | Lifetime of a newly generated CA certificate. Must be positive. |
-| `--leaf-ttl` | duration | `2160h0m0s` (90 days) | Lifetime of newly issued server and client certificates. Must be positive. |
-| `--renew-before` | duration | `720h0m0s` (30 days) | Reissue leaf certificates when at most this much validity remains. Must be non-negative and strictly less than `--leaf-ttl`. |
-| `--renew` | bool | `false` | Reissue server and client certificates immediately while keeping the existing CA. |
-| `--force` | bool | `false` | Replace the CA and reissue both leaf certificates. |
-| `--out-dir` | string | empty | Write PEM files to this local directory instead of talking to Kubernetes. |
-
-All four Secret names must be non-empty and distinct. Newly generated certificates backdate `NotBefore` by 1 hour to tolerate VM clock lag. `certgen` bounds each run to 60 s and exits `0` on success or `-h`, `1` on Kubernetes or reconciliation errors, and `2` on flag validation errors.
 
 ## receptorctl flags
 
@@ -166,7 +161,7 @@ Exactly one command argument is required: `health` (`GET /v1/health`), `features
 
 | Setting | Where | Default | Effect |
 | --- | --- | --- | --- |
-| `VERSION` | `make images`, build arg of `receptord.Dockerfile`, `nucleusd.Dockerfile`, and `certgen.Dockerfile` | `dev` | Stamped with `-X main.version=...`; reported in `receptord_version`, `nucleusd starting`, and `certgen starting`. |
+| `VERSION` | `make images`, build arg of `receptord.Dockerfile` and `nucleusd.Dockerfile` | `dev` | Stamped with `-X main.version=...`; reported in `receptord_version` and `nucleusd starting`. |
 | `BPF_FEATURES` | build arg of `receptord.Dockerfile` | empty | Cargo features of `receptord-ebpf`: empty for production, `gate` for the gate object. |
 | `BPF_VERIFY` | build arg of `receptord.Dockerfile` | `0` | `1` fails the image build unless the object built from `bpf/` matches `internal/bpfobj/receptord.bpf.o` byte for byte. |
 | `BPF_LINKER_VERSION` | `receptord.Dockerfile` and `deploy/dev/Dockerfile` | `0.13.0` | `bpf-linker` release version. |

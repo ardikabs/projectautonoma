@@ -57,12 +57,13 @@ Key unit test packages:
   relocations in the committed objects.
 - `api/autonoma/v1/contract_test.go`: protobuf field numbers, enum values, and
   the reserved field range 10 to 29 on `NucleusDirective`.
-- `cmd/receptord`, `cmd/nucleusd`, `cmd/certgen`, and `cmd/receptorctl`: flag
-  parsing, defaults, and error exit codes; `TestDeployManifestArgsAreAccepted`
-  and `TestDeployManifestCertgenArgsAreAccepted` (keeping base and overlay
-  manifests aligned with CLI flags); certgen reconciliation and mTLS handshakes;
-  `receptorctl` text and JSON formatting; and `TestServeEndToEnd` /
-  `TestServeMTLS` loopback streaming tests.
+- `cmd/receptord`, `cmd/nucleusd`, and `cmd/receptorctl`: flag parsing,
+  defaults, and error exit codes; `TestDeployManifestArgsAreAccepted` (keeping
+  base and overlay manifests aligned with CLI flags); `receptorctl` text and
+  JSON formatting; and `TestServeEndToEnd` / `TestServeMTLS` loopback streaming
+  tests.
+- `internal/certrot`: CA creation and persistence, in-memory server certificate
+  rotation, and `certificates.k8s.io/v1` CSR signing and client rotation.
 
 ## Privileged tests
 
@@ -156,11 +157,11 @@ recorded results in the repository yet (the result tables in
 full-scale 50k RPS benchmark and 15-minute disconnect resilience test remain
 outside the current prototype scripts.
 
-`make e2e` (`scripts/e2e-k3d.sh`) builds and imports `receptord:dev`,
-`nucleusd:dev`, and `autonoma-certgen:dev`, applies `deploy/k8s`, waits for the
-`autonoma-certgen` Job to create the mTLS Secrets, verifies that `nucleusd`
-rejects a client certificate signed by an unrelated CA, and deploys
-`test/e2e`. It then verifies end-to-end endpoint discovery (SRS AC-2) for the
+`make e2e` (`scripts/e2e-k3d.sh`) builds and imports `receptord:dev` and
+`nucleusd:dev`, applies `deploy/k8s`, waits for `StatefulSet/nucleusd`
+(`--tls-auto`) and `DaemonSet/receptord` (`--tls-csr`), checks that
+`Secret/autonoma-ca` excludes `ca.key`, verifies that `nucleusd` rejects a
+client certificate signed by an unrelated CA, and deploys `test/e2e`. It then verifies end-to-end endpoint discovery (SRS AC-2) for the
 client pod: EGRESS TCP/443 to `1.1.1.1`, EGRESS TCP/5432 to the refuser Service
 with failed connects and a `CONNECT_FAILURE` signal (`reason_code` 111), EGRESS
 UDP/53 to cluster DNS with `rx_bytes > 0` and no INGRESS record, and accurate

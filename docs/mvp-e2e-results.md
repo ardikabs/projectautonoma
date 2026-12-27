@@ -98,36 +98,40 @@ namespace is deleted and recreated so an earlier client pod does not linger.
 
 `deploy/k8s` (namespace `autonoma-system`):
 
-- `autonoma-certgen` (TLS bootstrap Job): an in-cluster Kubernetes Job that
-  bootstraps the `autonoma-ca`, `nucleusd-tls`, and `receptord-tls` Secrets in
-  `autonoma-system` so `nucleusd` and `receptord` can start with TLS 1.3 mTLS
-  out of the box. `scripts/gen-certs.sh` remains available as a manual/local
-  utility for generating, renewing, or applying certificates outside the
-  cluster.
-- `nucleusd`: one replica, non-root (65532), read-only root filesystem, all
-  capabilities dropped, liveness and readiness probes on `GET /healthz`.
-  Service `nucleusd` exposes gRPC on 7443 and HTTP on 8080. By default it
-  requires TLS 1.3 mTLS (`--tls-ca`, `--tls-cert`, `--tls-key` mounted
-  read-only from `autonoma-ca` and `nucleusd-tls`); starting without complete
-  TLS flags or an explicit `--insecure` exits with status 2.
+- `nucleusd`: single-instance StatefulSet (1 replica, `1Gi` `ReadWriteOnce`
+  PVC at `/var/lib/nucleusd` for SQLite WAL persistence and the CA), non-root
+  (65532, `fsGroup: 65532`), read-only root filesystem, all capabilities
+  dropped, startup/readiness/liveness probes on `GET /healthz`. Service
+  `nucleusd` exposes gRPC on 7443 and HTTP on 8080 (plus headless Service
+  `nucleusd-headless`). By default it runs with `--tls-auto`: it persists its
+  CA under `/var/lib/nucleusd`, publishes only `ca.crt` into
+  `Secret/autonoma-ca`, rotates its in-memory server certificate, and
+  approves/signs `certificates.k8s.io/v1` CSRs for
+  `autonoma.dev/receptord-client`. Starting without an explicit transport mode
+  (`--tls-auto`, static `--tls-ca`/`--tls-cert`/`--tls-key`, or `--insecure`)
+  exits with status 2. `scripts/gen-certs.sh` remains available as a
+  manual/local utility (and creates `--other-ca` certs for the mTLS rejection
+  check).
 - `receptord`: a DaemonSet, one pod per node, running as UID 0 with every
   capability dropped except `BPF` and `PERFMON`, `privileged: false`, and a
   read-only root filesystem. It mounts `/sys/kernel/btf` and the host's
-  `/sys/fs/cgroup` (at `/host/sys/fs/cgroup`) read-only, plus the `autonoma-ca`
-  and `receptord-tls` Secrets read-only as directories so rotated certificates
-  are picked up without a restart. By default it requires TLS 1.3 mTLS to
-  `nucleusd` (`--tls-ca`, `--tls-cert`, `--tls-key`, and
-  `--tls-server-name=nucleusd.autonoma-system.svc`), satisfying `FR-4.1`;
-  starting without complete TLS flags or an explicit `--insecure` exits with
-  status 2. Plaintext gRPC (`--insecure`) is available only as an opt-in
-  development overlay (`deploy/k8s/overlays/insecure`). It serves plain-HTTP
-  `/healthz` (liveness) and `/readyz` (readiness) on `:9090`
-  (`--health-listen=:9090`, container port `health`): `/readyz` returns 200
-  once BPF sensors are loaded and the first batch has been built (503 before
-  that and on shutdown), and `/healthz` stays 200 during the 60 s startup grace
-  window and while the harvest loop completes ticks within
-  `max(3 × flush_interval, 5 s)`. A ClusterRole grants `pods` get/list/watch so
-  `--kube=auto` can name pods and containers.
+  `/sys/fs/cgroup` (at `/host/sys/fs/cgroup`) read-only. By default it runs
+  with `--tls-csr` and `--tls-server-name=nucleusd.autonoma-system.svc`,
+  generating an in-memory per-node key, requesting and auto-rotating a client
+  certificate via `certificates.k8s.io/v1`, and verifying `nucleusd` against
+  `Secret/autonoma-ca`, satisfying `FR-4.1`; starting without an explicit
+  transport mode exits with status 2. Plaintext gRPC (`--insecure`) is
+  available only as an opt-in development overlay
+  (`deploy/k8s/overlays/insecure`). It serves plain-HTTP `/healthz` (liveness)
+  and `/readyz` (readiness) on `:9090` (`--health-listen=:9090`, container port
+  `health`), with a startup probe allowing up to 180 s for PVC bind, CA/CSR
+  issuance, pod-cache sync, BPF load, and the first batch: `/readyz` returns
+  200 once BPF sensors are loaded and the first batch has been built (503
+  before that and on shutdown), and `/healthz` checks that the harvest loop
+  completes ticks within `max(3 × flush_interval, 5 s)`. A ClusterRole grants
+  `pods` get/list/watch (so `--kube=auto` can name pods and containers) and
+  `certificatesigningrequests` create/get/watch; a namespace-scoped Role grants
+  get/watch on `Secret/autonoma-ca`.
 - receptord's memory limit is 256Mi. The kernel charges the BPF maps to the
   pod's memory cgroup, and the two `LRU_PERCPU` flow maps preallocate
   `2 × entries × 72 B × possible CPUs`: 4,718,592 B (4.5 MiB) per possible
@@ -406,7 +410,7 @@ syscall in the log and compare with `CAP_BPF` and `CAP_PERFMON`; do not widen to
 | `jq is required ...` | Install `jq`. |
 | `dev image receptord-dev:latest not found` | Run `make dev-image`. |
 | `nucleusd is not reachable on 127.0.0.1:18080` | The port is in use; set `E2E_LOCAL_PORT`. |
-| `nucleusd` or `receptord` stays `ContainerCreating` (`secret ... not found`) | The TLS Secrets (`autonoma-ca`, `nucleusd-tls`, `receptord-tls`) are missing. Check the `autonoma-certgen` Job logs in `autonoma-system`, or create them manually with `scripts/gen-certs.sh --apply` (or deploy `deploy/k8s/overlays/insecure` for dev-only plaintext). |
+| `nucleusd` or `receptord` stalls waiting for TLS / CA | Check `kubectl --context k3d-autonoma-e2e -n autonoma-system get statefulset,pvc,secret autonoma-ca`, `logs statefulset/nucleusd`, and `kubectl --context k3d-autonoma-e2e get csr` (or deploy `deploy/k8s/overlays/insecure` for dev-only plaintext). |
 | Client pod stays `ContainerCreating` or `ImagePullBackOff` | The VM cannot reach Docker Hub. |
 | AC-2 TCP/443 fails, the others pass | The VM has no route to `1.1.1.1`, or filters it. |
 | The UDP/53 checks FAIL and the TCP ones pass | The kernel has no fentry (arm64 below 6.4). receptord logs the dropped `udp_` group and omits UDP data, so those checks FAIL by design on such a kernel. |

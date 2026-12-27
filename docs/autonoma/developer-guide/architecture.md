@@ -2,7 +2,7 @@
 
 ## Data plane and control plane
 
-Autonoma runs as two daemons, plus a short-lived certificate job in Kubernetes.
+Autonoma runs as two daemons.
 
 `receptord` is the data plane. It runs once per node as a DaemonSet
 (`deploy/k8s/base/receptord.yaml`). It loads the BPF sensors into the host
@@ -19,10 +19,15 @@ read-only JSON (`/v1/workloads`, `/v1/nodes`) and Prometheus metrics
 (`/metrics`) over HTTP. It replies on each stream with batch acknowledgments
 and directives; today `nucleusd` only directs the flush interval.
 
-In the default Kubernetes deployment (`deploy/k8s/`), the `autonoma-certgen`
-Job (`deploy/k8s/base/certgen.yaml`) creates and renews the mTLS Secrets
-mounted by both daemons. A separate `deploy/k8s/overlays/insecure/` overlay
-strips the job and Secret mounts for local plaintext testing.
+In the default Kubernetes deployment (`deploy/k8s/`), `StatefulSet/nucleusd`
+runs with `--tls-auto` and a `1Gi` PVC mounted at `/var/lib/nucleusd` (for
+SQLite WAL persistence plus `ca.crt`/`ca.key`), publishes only the public
+`ca.crt` in `Secret/autonoma-ca`, rotates an in-memory server certificate, and
+approves/signs `certificates.k8s.io/v1` CSRs for
+`autonoma.dev/receptord-client`. `DaemonSet/receptord` runs with `--tls-csr`
+and obtains/rotates per-node client certificates in memory. A separate
+`deploy/k8s/overlays/insecure/` overlay switches both daemons to `--insecure`
+for local plaintext testing.
 
 ## The pipeline
 

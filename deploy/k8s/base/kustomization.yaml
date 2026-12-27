@@ -6,9 +6,6 @@
 # auto-rotation (nucleusd --tls-auto, receptord --tls-csr). Apply it through
 # deploy/k8s (this directory's parent) or build on it from an overlay;
 # deploy/k8s/kustomization.yaml says why.
-#
-# certgen.yaml is kept in this directory only for optional static-Secret
-# deployments and is superseded by CSR auto-rotation.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 

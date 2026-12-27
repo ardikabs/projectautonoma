@@ -1,4 +1,8 @@
-# Autonoma
+<div align="center">
+  <img src="docs/assets/autonoma-logo.svg" alt="Autonoma logo" width="160" />
+  <h1>Autonoma</h1>
+  <p><em>Passive Linux eBPF kernel sensing today, autonomic stability tomorrow.</em></p>
+</div>
 
 Autonoma is a passive Linux eBPF telemetry system for Kubernetes workloads. It pairs a per-node data-plane DaemonSet (`receptord`) with a single-instance control plane (`nucleusd`), built with Rust `aya-ebpf` in kernel space and Go `cilium/ebpf` in userspace.
 

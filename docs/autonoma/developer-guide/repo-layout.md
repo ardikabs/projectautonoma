@@ -21,15 +21,14 @@ bpf/                      Rust workspace for the kernel side (pinned nightly in 
 cmd/
   receptord/              node agent binary: flags, in-cluster client, signal handling
   nucleusd/               control plane binary: flags, mTLS/plaintext gRPC, HTTP API
-  certgen/                mTLS PKI generator and Secret reconciler Job (autonoma-certgen)
   receptorctl/            local CLI querying receptord's read-only diagnostic Unix socket
 deploy/
   dev/Dockerfile          dev container (Go, Rust nightly, bpf-linker, bpftool, protoc)
-  images/                 receptord.Dockerfile, nucleusd.Dockerfile, certgen.Dockerfile
+  images/                 receptord.Dockerfile, nucleusd.Dockerfile
   k8s/
-    kustomization.yaml    default entry point referencing base/ (mTLS enabled)
-    base/                 namespace, certgen Job + RBAC, nucleusd, receptord, NetworkPolicy
-    overlays/insecure/    dev-only plaintext overlay removing certgen and TLS Secret mounts
+    kustomization.yaml    default entry point referencing base/ (mTLS CSR auto-rotation)
+    base/                 namespace, nucleusd StatefulSet, receptord DaemonSet, NetworkPolicy
+    overlays/insecure/    dev-only plaintext overlay switching both daemons to --insecure
   matrix/                 Lima VM definitions for the kernel matrix
 docs/
   SRS.md                  software requirements specification
@@ -43,6 +42,7 @@ internal/
   batch/                  converts harvested windows into ReceptorTelemetryBatch messages, applies filters, splits at 256 KiB
   bpfload/                parses, validates, injects config, populates drop reasons, loads and attaches programs
   bpfobj/                 committed BPF objects embedded with go:embed
+  certrot/                kubelet-style CA, server cert rotation, and certificates.k8s.io/v1 CSR signer/client
   cgroups/                cgroup ID to path resolver, Linux inotify watcher (watch_linux.go), path parser, resource deltas
   diag/                   read-only diagnostic HTTP API over a local Unix domain socket and its client
   gate/                   Phase-0 gate tests and CO-RE relocation counter

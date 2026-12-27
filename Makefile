@@ -43,7 +43,7 @@ bpf_object = $(DOCKER) buildx build -f $(BPF_DOCKERFILE) --target bpf-object \
 
 PROTO_FILES := $(shell find proto -name '*.proto' 2>/dev/null)
 
-.PHONY: dev-image ensure-image ebpf ebpf-dev ebpf-verify proto test test-priv build images image-certgen images-buildx e2e bench matrix shell
+.PHONY: dev-image ensure-image ebpf ebpf-dev ebpf-verify proto test test-priv build images images-buildx e2e bench matrix shell
 
 ## dev-image: (re)build the dev container image.
 dev-image:
@@ -140,12 +140,6 @@ images:
 		--build-arg VERSION=$(VERSION) -t receptord:dev .
 	$(DOCKER) buildx build --load -f deploy/images/nucleusd.Dockerfile \
 		--build-arg VERSION=$(VERSION) -t nucleusd:dev .
-
-## image-certgen: optional helper image for static-Secret deployments
-## (deploy/k8s/base/certgen.yaml); superseded by CSR auto-rotation.
-image-certgen:
-	$(DOCKER) buildx build --load -f deploy/images/certgen.Dockerfile \
-		--build-arg VERSION=$(VERSION) -t autonoma-certgen:dev .
 
 ## images-buildx: build multi-arch container images with docker buildx.
 ## Set REGISTRY=<registry/prefix>, VERSION=<tag>, PLATFORMS=<os/arch,...>, and
